@@ -12,7 +12,7 @@
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CONFIG="${GCBACKUP_CONFIG:-$DIR/.config}"
+CONFIG="${BACKUP_TOOL_CONFIG:-$DIR/.config}"
 LOG_FILE="$DIR/backup.log"
 NOTIFY="$DIR/send-notification.sh"
 

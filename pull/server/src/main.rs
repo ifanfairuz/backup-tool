@@ -1,4 +1,4 @@
-//! gcbackup-puller: server webhook kecil.
+//! backup-tool-puller: server webhook kecil.
 //!
 //! Menerima event "run backup selesai" dari backup.sh dan menjalankan pull
 //! (pull.sh di Linux, pull.ps1 di Windows). Webhook yang datang saat pull
@@ -19,10 +19,10 @@ const MAX_BODY: usize = 64 * 1024;
 const DEFAULT_LISTEN: &str = "127.0.0.1:8787";
 
 const HELP: &str = "\
-gcbackup-puller - jalankan pull saat backup selesai sukses
+backup-tool-puller - jalankan pull saat backup selesai sukses
 
 Pemakaian:
-  gcbackup-puller --token <token> [--listen <addr:port>] [--pull-dir <folder>]
+  backup-tool-puller --token <token> [--listen <addr:port>] [--pull-dir <folder>]
 
 Opsi (env sebagai cadangan):
   --token     / PULLER_TOKEN      Token Bearer (wajib)
@@ -283,7 +283,7 @@ fn main() {
     }
 
     log(&format!(
-        "gcbackup-puller aktif di http://{} (pull-dir: {})",
+        "backup-tool-puller aktif di http://{} (pull-dir: {})",
         cfg.listen,
         cfg.pull_dir.display()
     ));

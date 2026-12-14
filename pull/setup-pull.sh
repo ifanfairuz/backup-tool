@@ -138,7 +138,7 @@ fi
 
 section "Repository lokal (tujuan)"
 
-ask_required "Path repo lokal" "$HOME/gcbackup-repo"; local_repo="$REPLY"
+ask_required "Path repo lokal" "$HOME/backup-tool-repo"; local_repo="$REPLY"
 while :; do
     ask_secret "Password repo lokal (boleh beda dari sumber)"; local_pass="$REPLY"
     ask_secret "Ulangi password"

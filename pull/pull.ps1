@@ -6,7 +6,7 @@
 #>
 
 $Dir = $PSScriptRoot
-$ConfigPath = if ($env:GCBACKUP_PULL_CONFIG) { $env:GCBACKUP_PULL_CONFIG } else { Join-Path $Dir '.config-pull.json' }
+$ConfigPath = if ($env:BACKUP_TOOL_PULL_CONFIG) { $env:BACKUP_TOOL_PULL_CONFIG } else { Join-Path $Dir '.config-pull.json' }
 $LogFile = Join-Path $Dir 'pull.log'
 
 if (-not (Test-Path $ConfigPath)) {
@@ -26,7 +26,7 @@ function Log([string]$Msg) {
 }
 
 # Cegah dua run bersamaan (mutex bernama per folder)
-$mutexName = 'Global\gcbackup-pull-' + ([BitConverter]::ToString(
+$mutexName = 'Global\backup-tool-pull-' + ([BitConverter]::ToString(
     [Security.Cryptography.SHA1]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($Dir))) -replace '-', '')
 $mutex = New-Object System.Threading.Mutex($false, $mutexName)
 if (-not $mutex.WaitOne(0)) {

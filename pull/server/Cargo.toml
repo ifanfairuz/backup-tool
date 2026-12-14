@@ -1,5 +1,5 @@
 [package]
-name = "gcbackup-puller"
+name = "backup-tool-puller"
 version = "0.1.0"
 edition = "2021"
 description = "Server webhook kecil yang menjalankan pull.sh / pull.ps1 saat backup selesai sukses"

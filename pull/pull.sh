@@ -11,7 +11,7 @@ set -uo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Config, log, dan lock disimpan di PULL_DATA_DIR (default: folder skrip ini)
 DATA_DIR="${PULL_DATA_DIR:-$DIR}"
-CONFIG="${GCBACKUP_PULL_CONFIG:-$DATA_DIR/.config-pull}"
+CONFIG="${BACKUP_TOOL_PULL_CONFIG:-$DATA_DIR/.config-pull}"
 LOG_FILE="$DATA_DIR/pull.log"
 
 if [ ! -f "$CONFIG" ]; then

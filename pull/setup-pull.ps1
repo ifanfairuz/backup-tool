@@ -134,7 +134,7 @@ $srcPass = AskSecret 'Password repository sumber'
 
 Section 'Repository lokal (tujuan)'
 
-$localRepo = AskRequired 'Path repo lokal' (Join-Path $env:USERPROFILE 'gcbackup-repo')
+$localRepo = AskRequired 'Path repo lokal' (Join-Path $env:USERPROFILE 'backup-tool-repo')
 while ($true) {
     $localPass = AskSecret 'Password repo lokal (boleh beda dari sumber)'
     $again = AskSecret 'Ulangi password'

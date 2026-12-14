@@ -3,14 +3,14 @@
 # Image puller: server webhook (Rust) + pull.sh + restic.
 # Build context: folder pull/ ini.
 #
-#   docker build -t gcbackup-puller pull/
-#   docker build --build-arg WITH_RCLONE=1 -t gcbackup-puller pull/   # jika repo sumber via rclone
+#   docker build -t backup-tool-puller pull/
+#   docker build --build-arg WITH_RCLONE=1 -t backup-tool-puller pull/   # jika repo sumber via rclone
 #
 # Setup awal (interaktif, menulis config ke volume /data):
-#   docker run -it --rm -v puller-data:/data --entrypoint /app/setup-pull.sh gcbackup-puller
+#   docker run -it --rm -v puller-data:/data --entrypoint /app/setup-pull.sh backup-tool-puller
 # Jalankan server:
 #   docker run -d --name puller -p 8787:8787 -v puller-data:/data \
-#       -e PULLER_TOKEN=<token> gcbackup-puller
+#       -e PULLER_TOKEN=<token> backup-tool-puller
 #
 # Catatan: repo lokal yang dibuat di setup harus berada di bawah /data (mis. /data/repo).
 # Repo sumber SFTP butuh kunci SSH: mount ke /home/puller/.ssh (read-only).
@@ -24,7 +24,7 @@ WORKDIR /src
 COPY server/Cargo.toml server/Cargo.lock ./
 RUN mkdir src && echo 'fn main() {}' > src/main.rs \
     && cargo build --release --locked \
-    && rm -rf src target/release/deps/gcbackup_puller* target/release/gcbackup-puller
+    && rm -rf src target/release/deps/backup_tool_puller* target/release/backup-tool-puller
 
 COPY server/src ./src
 # touch: pastikan cargo membangun ulang walau mtime COPY lebih tua dari stub
@@ -40,7 +40,7 @@ RUN apk add --no-cache restic bash openssh-client-default ca-certificates tini \
     && adduser -D -u 10001 puller \
     && mkdir /data && chown puller:puller /data
 
-COPY --from=build /src/target/release/gcbackup-puller /usr/local/bin/gcbackup-puller
+COPY --from=build /src/target/release/backup-tool-puller /usr/local/bin/backup-tool-puller
 COPY pull.sh setup-pull.sh /app/
 RUN chmod 755 /app/pull.sh /app/setup-pull.sh
 
@@ -57,4 +57,4 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget -q -O /dev/null http://127.0.0.1:8787/healthz || exit 1
 
 # PULLER_TOKEN wajib diberikan saat `docker run` (tidak ada di image)
-ENTRYPOINT ["/sbin/tini", "--", "gcbackup-puller"]
+ENTRYPOINT ["/sbin/tini", "--", "backup-tool-puller"]

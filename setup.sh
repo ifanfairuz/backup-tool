@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # ==============================================================================
-# Setup interaktif gcbackup: menulis .config dan memasang cron.
+# Setup interaktif backup-tool: menulis .config dan memasang cron.
 # ==============================================================================
 
 set -uo pipefail
@@ -301,11 +301,11 @@ if ! command -v crontab &> /dev/null; then
     echo "[WARN] crontab tidak ditemukan; pasang cron sendiri:"
     echo "  $sched \"$DIR/backup.sh\" >/dev/null 2>&1"
 else
-    entry="$sched \"$DIR/backup.sh\" >/dev/null 2>&1 # gcbackup"
+    entry="$sched \"$DIR/backup.sh\" >/dev/null 2>&1 # backup-tool"
     echo "Entri yang akan dipasang:"
     echo "  $entry"
     if ask_yn "Pasang ke crontab user $USER?" y; then
-        { crontab -l 2> /dev/null | grep -v '# gcbackup$'; echo "$entry"; } | crontab -
+        { crontab -l 2> /dev/null | grep -v -e '# gcbackup$' -e '# backup-tool$'; echo "$entry"; } | crontab -
         echo "[OK] Cron terpasang."
     else
         echo "Dilewati."
