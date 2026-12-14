@@ -167,7 +167,10 @@ fn run_pull(dir: &Path) {
     log(&format!("pull dimulai: {}", script.display()));
     let start = Instant::now();
     match cmd.status() {
-        Ok(s) if s.success() => log(&format!("pull selesai sukses ({:.1}s)", start.elapsed().as_secs_f32())),
+        Ok(s) if s.success() => log(&format!(
+            "pull selesai sukses ({:.1}s)",
+            start.elapsed().as_secs_f32()
+        )),
         Ok(s) => log(&format!(
             "pull GAGAL, exit {} ({:.1}s)",
             s.code().map_or("sinyal".to_string(), |c| c.to_string()),
@@ -312,9 +315,13 @@ mod tests {
 
     #[test]
     fn trigger_only_on_run_info() {
-        let ok: Value = serde_json::from_str(r#"{"severity":"info","metadata":{"target":"run"}}"#).unwrap();
-        let crit: Value = serde_json::from_str(r#"{"severity":"critical","metadata":{"target":"run"}}"#).unwrap();
-        let other: Value = serde_json::from_str(r#"{"severity":"info","metadata":{"target":"mysql:app"}}"#).unwrap();
+        let ok: Value =
+            serde_json::from_str(r#"{"severity":"info","metadata":{"target":"run"}}"#).unwrap();
+        let crit: Value =
+            serde_json::from_str(r#"{"severity":"critical","metadata":{"target":"run"}}"#).unwrap();
+        let other: Value =
+            serde_json::from_str(r#"{"severity":"info","metadata":{"target":"mysql:app"}}"#)
+                .unwrap();
         assert!(should_trigger(&ok));
         assert!(!should_trigger(&crit));
         assert!(!should_trigger(&other));
