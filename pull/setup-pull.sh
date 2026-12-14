@@ -5,6 +5,9 @@
 # ke repo restic lokal memakai `restic copy`. Menulis .config-pull di folder ini.
 # ==============================================================================
 
+# Subshell ( ... ) dipakai sengaja agar export kredensial restic/AWS tidak bocor ke
+# bagian skrip lain, jadi SC2030/SC2031 (perubahan variabel lokal di subshell) tidak relevan.
+# shellcheck disable=SC2030,SC2031
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
