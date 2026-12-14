@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+
+# ==============================================================================
+# Jalankan backup semua target di .config ke repo restic.
+#   - Database MySQL/Postgres: di-stream ke restic (satu snapshot per database)
+#   - Folder: restic backup langsung
+#   - Setelah semua target: restic forget --prune sesuai retention
+# Dijalankan oleh cron (dipasang oleh setup.sh), bisa juga manual.
+# Exit 0 jika semua sukses, 1 jika ada yang gagal.
+# ==============================================================================
+
+set -uo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG="${GCBACKUP_CONFIG:-$DIR/.config}"
+LOG_FILE="$DIR/backup.log"
+NOTIFY="$DIR/send-notification.sh"
+
+if [ ! -f "$CONFIG" ]; then
+    echo "[ERROR] Config tidak ditemukan: $CONFIG (jalankan setup.sh dulu)" >&2
+    exit 2
+fi
+# shellcheck disable=SC1090
+source "$CONFIG"
+
+exec > >(tee -a "$LOG_FILE") 2>&1
+
+# Cegah dua run berjalan bersamaan
+exec 9>"$DIR/.backup.lock"
+if ! flock -n 9; then
+    echo "[WARN] Backup lain masih berjalan, run ini dilewati."
+    exit 0
+fi
+
+export RESTIC_REPOSITORY RESTIC_PASSWORD RESTIC_COMPRESSION
+export NOTIFY_WEBHOOK_URL NOTIFY_WEBHOOK_TOKEN NOTIFY_CHANNEL_PATH
+[ -n "${AWS_ACCESS_KEY_ID:-}" ] && export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+[ -n "${AWS_DEFAULT_REGION:-}" ] && export AWS_DEFAULT_REGION
+
+run_ts="$(date +%Y%m%d%H%M%S)"
+backup_host="$(hostname 2>/dev/null || echo unknown)"
+failures=0
+tmp_out="$(mktemp)"
+trap 'rm -f "$tmp_out"' EXIT
+
+ts() { date '+%Y-%m-%d %H:%M:%S'; }
+log() { echo "[$(ts)] $*"; }
+
+notify() { # status stage name source snapshot size duration
+    bash "$NOTIFY" "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$run_ts" "$LOG_FILE"
+}
+
+# Ambil nilai dari baris summary JSON restic
+summary_field() { # field-string-or-number
+    grep '"message_type":"summary"' "$tmp_out" | tail -n 1 \
+        | sed -n "s/.*\"$1\":\"\{0,1\}\([^\",}]*\).*/\1/p"
+}
+
+# Selesaikan satu target setelah restic berjalan.
+# $1=name $2=source $3=start_seconds $4=dump_rc $5=restic_rc
+finish() {
+    local name="$1" src="$2" start="$3" dump_rc="$4" restic_rc="$5"
+    local dur=$((SECONDS - start))
+    local snap size
+    snap="$(summary_field snapshot_id)"
+    size="$(summary_field data_added)"
+
+    if [ "$dump_rc" -ne 0 ]; then
+        log "[ERROR] Dump gagal untuk $name (exit $dump_rc)"
+        if [ -n "$snap" ]; then
+            restic forget --prune "$snap" >/dev/null 2>&1 \
+                && log "[INFO] Snapshot parsial $snap dihapus"
+        fi
+        notify failed dump "$name" "$src" "" 0 "$dur"
+        failures=$((failures + 1))
+    elif [ "$restic_rc" -ne 0 ] && [ "$restic_rc" -ne 3 ]; then
+        log "[ERROR] restic backup gagal untuk $name (exit $restic_rc)"
+        notify failed backup "$name" "$src" "" 0 "$dur"
+        failures=$((failures + 1))
+    else
+        [ "$restic_rc" -eq 3 ] && log "[WARN] $name: sebagian file tidak terbaca (snapshot tetap dibuat)"
+        log "[INFO] Backup $name selesai: snapshot ${snap:-?}, ditambahkan ${size:-0} bytes, ${dur}s"
+        notify success none "$name" "$src" "$snap" "${size:-0}" "$dur"
+    fi
+}
+
+backup_database() { # engine host port user pass dbname
+    local engine="$1" host="$2" port="$3" user="$4" pass="$5" db="$6"
+    local name="$engine:$db" start=$SECONDS
+    log "[INFO] Backup database $name @ $host"
+
+    local -a dump_cmd
+    if [ "$engine" = "mysql" ]; then
+        dump_cmd=(mysqldump -h "$host" -P "$port" -u "$user" --single-transaction --routines --triggers --events "$db")
+    else
+        dump_cmd=(pg_dump -h "$host" -p "$port" -U "$user" --no-password "$db")
+    fi
+
+    : > "$tmp_out"
+    (
+        export MYSQL_PWD="$pass" PGPASSWORD="$pass"
+        "${dump_cmd[@]}"
+    ) | restic backup --stdin --stdin-filename "db-$db.sql" --json \
+            --tag db --tag "$engine" --tag "$host" > "$tmp_out"
+    local -a rc=("${PIPESTATUS[@]}")
+
+    finish "$name" "$host" "$start" "${rc[0]}" "${rc[1]}"
+}
+
+list_databases() { # engine host port user pass
+    local engine="$1" host="$2" port="$3" user="$4" pass="$5"
+    if [ "$engine" = "mysql" ]; then
+        MYSQL_PWD="$pass" mysql -h "$host" -P "$port" -u "$user" -N -B -e 'SHOW DATABASES' \
+            | grep -Ev '^(information_schema|performance_schema|sys|mysql)$'
+    else
+        PGPASSWORD="$pass" psql -h "$host" -p "$port" -U "$user" --no-password -d postgres -At \
+            -c 'SELECT datname FROM pg_database WHERE NOT datistemplate'
+    fi
+}
+
+backup_folder() { # path exclude(comma separated)
+    local path="$1" exclude="$2" start=$SECONDS
+    local name="files:$path"
+    log "[INFO] Backup folder $path"
+
+    local -a args=()
+    local IFS=','
+    local pat
+    for pat in $exclude; do
+        [ -n "$pat" ] && args+=(--exclude "$pat")
+    done
+    unset IFS
+
+    : > "$tmp_out"
+    restic backup "$path" --json --tag files "${args[@]}" > "$tmp_out"
+    local rc=$?
+    finish "$name" "$backup_host" "$start" 0 "$rc"
+}
+
+log "===== Mulai backup (run $run_ts) ====="
+
+for ((i = 1; i <= T_COUNT; i++)); do
+    type_v="T${i}_TYPE"; type="${!type_v}"
+    case "$type" in
+        mysql | postgres)
+            host_v="T${i}_HOST"; port_v="T${i}_PORT"; user_v="T${i}_USER"
+            pass_v="T${i}_PASS"; dbs_v="T${i}_DBS"
+            host="${!host_v}"; port="${!port_v}"; user="${!user_v}"
+            pass="${!pass_v}"; dbs="${!dbs_v}"
+            if [ "$dbs" = "*" ]; then
+                if ! dbs="$(list_databases "$type" "$host" "$port" "$user" "$pass")" || [ -z "$dbs" ]; then
+                    log "[ERROR] Gagal mengambil daftar database dari $host"
+                    notify failed dump "$type:*" "$host" "" 0 0
+                    failures=$((failures + 1))
+                    continue
+                fi
+            fi
+            for db in $dbs; do
+                backup_database "$type" "$host" "$port" "$user" "$pass" "$db"
+            done
+            ;;
+        files)
+            path_v="T${i}_PATH"; excl_v="T${i}_EXCLUDE"
+            backup_folder "${!path_v}" "${!excl_v}"
+            ;;
+        *)
+            log "[ERROR] Tipe target tidak dikenal: $type (target $i)"
+            failures=$((failures + 1))
+            ;;
+    esac
+done
+
+# Retention
+start=$SECONDS
+forget_args=()
+[ -n "${KEEP_DAILY:-}" ]   && forget_args+=(--keep-daily "$KEEP_DAILY")
+[ -n "${KEEP_WEEKLY:-}" ]  && forget_args+=(--keep-weekly "$KEEP_WEEKLY")
+[ -n "${KEEP_MONTHLY:-}" ] && forget_args+=(--keep-monthly "$KEEP_MONTHLY")
+[ -n "${KEEP_YEARLY:-}" ]  && forget_args+=(--keep-yearly "$KEEP_YEARLY")
+
+if [ "${#forget_args[@]}" -gt 0 ]; then
+    log "[INFO] Menjalankan retention (forget --prune)"
+    if restic forget --prune --group-by host,tags,paths "${forget_args[@]}"; then
+        log "[INFO] Retention selesai"
+    else
+        log "[ERROR] Retention gagal"
+        notify failed prune retention "$backup_host" "" 0 $((SECONDS - start))
+        failures=$((failures + 1))
+    fi
+fi
+
+# Event "run selesai" ke puller (URL terpisah dari notifikasi per target).
+# Dikirim selalu; puller hanya memicu pull jika status success.
+if [ -n "${PULL_WEBHOOK_URL:-}" ]; then
+    if [ "$failures" -eq 0 ]; then run_status=success; run_stage=none; else run_status=failed; run_stage=run; fi
+    NOTIFY_WEBHOOK_URL="$PULL_WEBHOOK_URL" NOTIFY_WEBHOOK_TOKEN="${PULL_WEBHOOK_TOKEN:-}" \
+        bash "$NOTIFY" "$run_status" "$run_stage" run "$backup_host" "" 0 "$SECONDS" "$run_ts" "$LOG_FILE" "$failures"
+fi
+
+log "===== Selesai: $failures target gagal ====="
+[ "$failures" -eq 0 ]
