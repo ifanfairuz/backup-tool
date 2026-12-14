@@ -1,0 +1,21 @@
+# Config berisi kredensial (password repo, kunci S3, token) - jangan pernah di-commit
+.config
+.config.bak
+.config-pull
+.config-pull.bak
+.config-pull.json
+.config-pull.json.bak
+
+# Runtime
+*.log
+.backup.lock
+.pull.lock
+
+# Build Rust
+target/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
