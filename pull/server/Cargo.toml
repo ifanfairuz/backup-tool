@@ -1,0 +1,15 @@
+[package]
+name = "gcbackup-puller"
+version = "0.1.0"
+edition = "2021"
+description = "Server webhook kecil yang menjalankan pull.sh / pull.ps1 saat backup selesai sukses"
+
+[dependencies]
+tiny_http = "0.12"
+serde_json = "1"
+subtle = "2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
