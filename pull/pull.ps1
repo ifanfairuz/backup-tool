@@ -1,0 +1,89 @@
+<#
+.SYNOPSIS
+  Tarik snapshot dari repo restic sumber ke repo restic lokal (restic copy),
+  lalu jalankan retention di repo lokal. Config: .config-pull.json (folder ini).
+  Exit 0 jika sukses, 1 jika gagal. Butuh PowerShell 5.1+ dan restic.exe di PATH.
+#>
+
+$Dir = $PSScriptRoot
+$ConfigPath = if ($env:GCBACKUP_PULL_CONFIG) { $env:GCBACKUP_PULL_CONFIG } else { Join-Path $Dir '.config-pull.json' }
+$LogFile = Join-Path $Dir 'pull.log'
+
+if (-not (Test-Path $ConfigPath)) {
+    [Console]::Error.WriteLine("[ERROR] Config tidak ditemukan: $ConfigPath (jalankan setup-pull.ps1 dulu)")
+    exit 2
+}
+if (-not (Get-Command restic -ErrorAction SilentlyContinue)) {
+    [Console]::Error.WriteLine('[ERROR] restic tidak ditemukan di PATH.')
+    exit 2
+}
+
+$cfg = Get-Content $ConfigPath -Raw | ConvertFrom-Json
+
+function Log([string]$Msg) {
+    $line = "[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Msg
+    $line | Tee-Object -FilePath $LogFile -Append | Out-Host
+}
+
+# Cegah dua run bersamaan (mutex bernama per folder)
+$mutexName = 'Global\gcbackup-pull-' + ([BitConverter]::ToString(
+    [Security.Cryptography.SHA1]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($Dir))) -replace '-', '')
+$mutex = New-Object System.Threading.Mutex($false, $mutexName)
+if (-not $mutex.WaitOne(0)) {
+    Log '[WARN] Pull lain masih berjalan, run ini dilewati.'
+    exit 0
+}
+
+# restic menulis progres/error ke stderr; jangan jadikan itu terminating error
+$ErrorActionPreference = 'Continue'
+
+function Invoke-Restic {
+    # Jalankan restic, salin keluaran ke log; kembalikan exit code
+    & restic @args 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $LogFile -Append | Out-Host
+    return $LASTEXITCODE
+}
+
+$failed = 0
+try {
+    $env:RESTIC_REPOSITORY = $cfg.LocalRepository
+    $env:RESTIC_PASSWORD = $cfg.LocalPassword
+    $env:RESTIC_FROM_REPOSITORY = $cfg.SrcRepository
+    $env:RESTIC_FROM_PASSWORD = $cfg.SrcPassword
+    if ($cfg.AwsAccessKeyId) {
+        $env:AWS_ACCESS_KEY_ID = $cfg.AwsAccessKeyId
+        $env:AWS_SECRET_ACCESS_KEY = $cfg.AwsSecretKey
+        if ($cfg.AwsRegion) { $env:AWS_DEFAULT_REGION = $cfg.AwsRegion }
+    }
+
+    Log '===== Mulai pull ====='
+    Log "Sumber: $($cfg.SrcRepository) -> Lokal: $($cfg.LocalRepository)"
+
+    $rc = Invoke-Restic copy
+    if ($rc -eq 0) { Log '[INFO] Copy selesai' }
+    else { Log "[ERROR] restic copy gagal (exit $rc)"; $failed = 1 }
+
+    $forget = @()
+    if ($cfg.KeepDaily)   { $forget += '--keep-daily';   $forget += "$($cfg.KeepDaily)" }
+    if ($cfg.KeepWeekly)  { $forget += '--keep-weekly';  $forget += "$($cfg.KeepWeekly)" }
+    if ($cfg.KeepMonthly) { $forget += '--keep-monthly'; $forget += "$($cfg.KeepMonthly)" }
+    if ($cfg.KeepYearly)  { $forget += '--keep-yearly';  $forget += "$($cfg.KeepYearly)" }
+
+    # Retention hanya jika copy sukses, agar kegagalan copy tidak ikut menghapus snapshot lama
+    if ($failed -eq 0 -and $forget.Count -gt 0) {
+        Log '[INFO] Retention lokal (forget --prune)'
+        Remove-Item Env:RESTIC_FROM_REPOSITORY, Env:RESTIC_FROM_PASSWORD -ErrorAction SilentlyContinue
+        $rc = Invoke-Restic forget --prune --group-by 'host,tags,paths' @forget
+        if ($rc -eq 0) { Log '[INFO] Retention selesai' }
+        else { Log "[ERROR] Retention gagal (exit $rc)"; $failed = 1 }
+    }
+
+    Log ('===== Selesai: ' + $(if ($failed -eq 0) { 'sukses' } else { 'GAGAL' }) + ' =====')
+} finally {
+    foreach ($n in 'RESTIC_REPOSITORY','RESTIC_PASSWORD','RESTIC_FROM_REPOSITORY','RESTIC_FROM_PASSWORD',
+                    'AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','AWS_DEFAULT_REGION') {
+        Remove-Item "Env:$n" -ErrorAction SilentlyContinue
+    }
+    $mutex.ReleaseMutex()
+    $mutex.Dispose()
+}
+exit $failed
