@@ -1,0 +1,8 @@
+**/target
+**/.git
+.config-pull*
+.pull.lock
+*.log
+*.ps1
+Dockerfile
+.dockerignore
