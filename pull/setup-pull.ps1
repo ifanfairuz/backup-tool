@@ -1,13 +1,20 @@
 <#
 .SYNOPSIS
   Setup interaktif "pull": tarik snapshot dari repo restic sumber ke repo restic
-  lokal memakai `restic copy`. Menulis .config-pull.json di folder skrip ini.
+  lokal memakai `restic copy`. Menulis .config-pull.json di folder skrip ini,
+  atau .config-pull-<Name>.json dan entri di repos.json bila -Name diberikan.
   Butuh PowerShell 5.1+ dan restic.exe di PATH.
 #>
+param([string]$Name = '')
 
 $ErrorActionPreference = 'Stop'
 $Dir = $PSScriptRoot
-$Config = Join-Path $Dir '.config-pull.json'
+if ($Name -and $Name -notmatch '^[A-Za-z0-9_-]{1,32}$') {
+    Write-Host "[ERROR] Nama repo tidak valid: $Name (1-32 karakter A-Z a-z 0-9 _ -)"
+    exit 2
+}
+$ReposFile = Join-Path $Dir 'repos.json'
+$Config = Join-Path $Dir ".config-pull$(if ($Name) { "-$Name" }).json"
 
 # ---------- helper ----------------------------------------------------------
 
@@ -85,7 +92,7 @@ if ($verText -match 'restic (\d+)\.(\d+)') {
 
 if (Test-Path $Config) {
     Write-Host ''
-    if (-not (AskYn '.config-pull.json sudah ada. Timpa? (cadangan: .config-pull.json.bak)' 'n')) {
+    if (-not (AskYn "$(Split-Path $Config -Leaf) sudah ada. Timpa? (cadangan: .bak)" 'n')) {
         Write-Host 'Dibatalkan.'; exit 0
     }
     Copy-Item $Config "$Config.bak" -Force
@@ -221,5 +228,22 @@ try {
     Clear-ResticEnv
 }
 
+if ($Name) {
+    $repos = if (Test-Path $ReposFile) { @(Get-Content $ReposFile -Raw | ConvertFrom-Json) } else { @() }
+    if ($repos | Where-Object { $_.name -eq $Name }) {
+        Write-Host "[OK] Repo '$Name' sudah ada di $ReposFile (token tidak diubah)."
+    } else {
+        $bytes = New-Object byte[] 16
+        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+        $token = ($bytes | ForEach-Object { $_.ToString('x2') }) -join ''
+        $repos = @($repos) + [pscustomobject]@{ name = $Name; token = $token }
+        ConvertTo-Json -InputObject @($repos) | Set-Content -Path $ReposFile -Encoding UTF8
+        & icacls $ReposFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
+        Write-Host "[OK] Repo '$Name' didaftarkan di $ReposFile"
+        Write-Host "     Webhook : /webhook/$Name"
+        Write-Host "     Token   : $token   (isi sebagai PULL_WEBHOOK_TOKEN di backup)"
+    }
+}
+
 Write-Host ''
-Write-Host "Selesai. Jalankan manual: $(Join-Path $Dir 'pull.ps1')"
+Write-Host "Selesai. Jalankan manual: $(Join-Path $Dir 'pull.ps1')$(if ($Name) { " -Name $Name" })"

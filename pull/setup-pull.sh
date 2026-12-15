@@ -2,7 +2,11 @@
 
 # ==============================================================================
 # Setup interaktif "pull": tarik snapshot dari repo restic yang ada (sumber)
-# ke repo restic lokal memakai `restic copy`. Menulis .config-pull di folder ini.
+# ke repo restic lokal memakai `restic copy`.
+#
+#   setup-pull.sh            menulis .config-pull (mode satu repo)
+#   setup-pull.sh <nama>     menulis .config-pull-<nama> dan mendaftarkan repo
+#                            ke repos.json (webhook /webhook/<nama> + token)
 # ==============================================================================
 
 # Subshell ( ... ) dipakai sengaja agar export kredensial restic/AWS tidak bocor ke
@@ -11,7 +15,14 @@
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CONFIG="${PULL_DATA_DIR:-$DIR}/.config-pull"   # PULL_DATA_DIR: lokasi data (mis. volume Docker)
+DATA_DIR="${PULL_DATA_DIR:-$DIR}"   # PULL_DATA_DIR: lokasi data (mis. volume Docker)
+NAME="${1:-}"
+if [ -n "$NAME" ] && ! [[ "$NAME" =~ ^[A-Za-z0-9_-]{1,32}$ ]]; then
+    echo "[ERROR] Nama repo tidak valid: $NAME (1-32 karakter A-Z a-z 0-9 _ -)" >&2
+    exit 2
+fi
+CONFIG="$DATA_DIR/.config-pull${NAME:+-$NAME}"
+REPOS_FILE="$DATA_DIR/repos.json"
 
 # ---------- helper ----------------------------------------------------------
 
@@ -87,7 +98,7 @@ fi
 
 if [ -f "$CONFIG" ]; then
     echo
-    ask_yn ".config-pull sudah ada. Timpa? (cadangan disimpan sebagai .config-pull.bak)" n || { echo "Dibatalkan."; exit 0; }
+    ask_yn "$(basename "$CONFIG") sudah ada. Timpa? (cadangan disimpan sebagai $(basename "$CONFIG").bak)" n || { echo "Dibatalkan."; exit 0; }
     cp -p "$CONFIG" "$CONFIG.bak"
 fi
 
@@ -198,6 +209,33 @@ else
     ) || { echo "[ERROR] restic init gagal."; exit 1; }
 fi
 
+# ---------- daftarkan ke repos.json ------------------------------------------
+
+register_repo() {
+    local token entry
+    if [ -f "$REPOS_FILE" ] && command -v jq &> /dev/null \
+        && jq -e --arg n "$NAME" 'any(.[]; .name == $n)' "$REPOS_FILE" &> /dev/null; then
+        echo "[OK] Repo '$NAME' sudah ada di $REPOS_FILE (token tidak diubah)."
+        return
+    fi
+    token="$(openssl rand -hex 16 2> /dev/null || od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
+    entry="{\"name\":\"$NAME\",\"token\":\"$token\"}"
+    if [ ! -f "$REPOS_FILE" ]; then
+        ( umask 077; printf '[%s]\n' "$entry" > "$REPOS_FILE" )
+    elif command -v jq &> /dev/null; then
+        ( umask 077; jq --argjson e "$entry" '. + [$e]' "$REPOS_FILE" > "$REPOS_FILE.tmp" ) \
+            && mv "$REPOS_FILE.tmp" "$REPOS_FILE"
+    else
+        echo "[WARN] jq tidak ada; tambahkan entri ini ke $REPOS_FILE secara manual:"
+        echo "       $entry"
+    fi
+    echo "[OK] Repo '$NAME' didaftarkan di $REPOS_FILE"
+    echo "     Webhook : /webhook/$NAME"
+    echo "     Token   : $token   (isi sebagai PULL_WEBHOOK_TOKEN di backup)"
+}
+
+[ -n "$NAME" ] && register_repo
+
 chmod +x "$DIR/pull.sh" 2> /dev/null
 echo
-echo "Selesai. Jalankan manual: $DIR/pull.sh"
+echo "Selesai. Jalankan manual: $DIR/pull.sh${NAME:+ $NAME}"

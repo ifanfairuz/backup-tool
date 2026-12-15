@@ -1,16 +1,23 @@
 <#
 .SYNOPSIS
   Tarik snapshot dari repo restic sumber ke repo restic lokal (restic copy),
-  lalu jalankan retention di repo lokal. Config: .config-pull.json (folder ini).
-  Exit 0 jika sukses, 1 jika gagal. Butuh PowerShell 5.1+ dan restic.exe di PATH.
+  lalu jalankan retention di repo lokal. Config: .config-pull.json (folder ini),
+  atau .config-pull-<Name>.json bila -Name diberikan (satu config per repo).
+  Exit 0 jika sukses, 1 jika gagal, 2 jika config/argumen salah. Butuh PowerShell 5.1+ dan restic.exe di PATH.
 #>
+param([string]$Name = '')
 
 $Dir = $PSScriptRoot
-$ConfigPath = if ($env:BACKUP_TOOL_PULL_CONFIG) { $env:BACKUP_TOOL_PULL_CONFIG } else { Join-Path $Dir '.config-pull.json' }
-$LogFile = Join-Path $Dir 'pull.log'
+if ($Name -and $Name -notmatch '^[A-Za-z0-9_-]{1,32}$') {
+    [Console]::Error.WriteLine("[ERROR] Nama repo tidak valid: $Name (1-32 karakter A-Z a-z 0-9 _ -)")
+    exit 2
+}
+$Suffix = if ($Name) { "-$Name" } else { '' }
+$ConfigPath = if ($env:BACKUP_TOOL_PULL_CONFIG) { $env:BACKUP_TOOL_PULL_CONFIG } else { Join-Path $Dir ".config-pull$Suffix.json" }
+$LogFile = Join-Path $Dir "pull$Suffix.log"
 
 if (-not (Test-Path $ConfigPath)) {
-    [Console]::Error.WriteLine("[ERROR] Config tidak ditemukan: $ConfigPath (jalankan setup-pull.ps1 dulu)")
+    [Console]::Error.WriteLine("[ERROR] Config tidak ditemukan: $ConfigPath (jalankan setup-pull.ps1$(if ($Name) { " $Name" }) dulu)")
     exit 2
 }
 if (-not (Get-Command restic -ErrorAction SilentlyContinue)) {
@@ -27,7 +34,7 @@ function Log([string]$Msg) {
 
 # Cegah dua run bersamaan (mutex bernama per folder)
 $mutexName = 'Global\backup-tool-pull-' + ([BitConverter]::ToString(
-    [Security.Cryptography.SHA1]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($Dir))) -replace '-', '')
+    [Security.Cryptography.SHA1]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes("$Dir$Suffix"))) -replace '-', '')
 $mutex = New-Object System.Threading.Mutex($false, $mutexName)
 if (-not $mutex.WaitOne(0)) {
     Log '[WARN] Pull lain masih berjalan, run ini dilewati.'

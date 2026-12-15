@@ -2,8 +2,12 @@
 
 # ==============================================================================
 # Tarik snapshot dari repo restic sumber ke repo restic lokal (restic copy),
-# lalu jalankan retention di repo lokal. Config: .config-pull (folder ini).
-# Exit 0 jika sukses, 1 jika gagal.
+# lalu jalankan retention di repo lokal.
+#
+#   pull.sh            config .config-pull (mode satu repo)
+#   pull.sh <nama>     config .config-pull-<nama>, log pull-<nama>.log
+#
+# Exit 0 jika sukses, 1 jika gagal, 2 jika config/argumen salah.
 # ==============================================================================
 
 set -uo pipefail
@@ -11,11 +15,17 @@ set -uo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Config, log, dan lock disimpan di PULL_DATA_DIR (default: folder skrip ini)
 DATA_DIR="${PULL_DATA_DIR:-$DIR}"
-CONFIG="${BACKUP_TOOL_PULL_CONFIG:-$DATA_DIR/.config-pull}"
-LOG_FILE="$DATA_DIR/pull.log"
+NAME="${1:-}"
+if [ -n "$NAME" ] && ! [[ "$NAME" =~ ^[A-Za-z0-9_-]{1,32}$ ]]; then
+    echo "[ERROR] Nama repo tidak valid: $NAME (1-32 karakter A-Z a-z 0-9 _ -)" >&2
+    exit 2
+fi
+SUFFIX="${NAME:+-$NAME}"
+CONFIG="${BACKUP_TOOL_PULL_CONFIG:-$DATA_DIR/.config-pull$SUFFIX}"
+LOG_FILE="$DATA_DIR/pull$SUFFIX.log"
 
 if [ ! -f "$CONFIG" ]; then
-    echo "[ERROR] Config tidak ditemukan: $CONFIG (jalankan setup-pull.sh dulu)" >&2
+    echo "[ERROR] Config tidak ditemukan: $CONFIG (jalankan setup-pull.sh${NAME:+ $NAME} dulu)" >&2
     exit 2
 fi
 # shellcheck disable=SC1090
@@ -23,7 +33,7 @@ source "$CONFIG"
 
 exec > >(tee -a "$LOG_FILE") 2>&1
 
-exec 9>"$DATA_DIR/.pull.lock"
+exec 9>"$DATA_DIR/.pull$SUFFIX.lock"
 if ! flock -n 9; then
     echo "[WARN] Pull lain masih berjalan, run ini dilewati."
     exit 0
