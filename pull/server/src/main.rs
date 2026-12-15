@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 mod registry;
+mod state;
 
 use serde_json::Value;
 use subtle::ConstantTimeEq;
