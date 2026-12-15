@@ -2,43 +2,12 @@
 
 # ==============================================================================
 # Setup interaktif backup-tool: menulis .config dan memasang cron.
-#
-# Dijalankan sebagai root, setup membuat user `backup` (bila belum ada), menyerahkan
-# kepemilikan folder ini ke user itu, lalu menjalankan sisa setup SEBAGAI user itu,
-# sehingga .config, repo lokal, kunci SSH, dan cron semuanya milik `backup`.
-# Nama user bisa diganti: ./setup.sh --user <nama>. Sebagai non-root, setup
-# berjalan untuk user yang sedang login seperti biasa.
 # ==============================================================================
 
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG="$DIR/.config"
-
-BACKUP_USER="backup"
-if [ "${1:-}" = "--user" ]; then
-    BACKUP_USER="${2:-}"
-    shift 2 2> /dev/null || { echo "[ERROR] --user butuh nama user." >&2; exit 2; }
-fi
-if ! [[ "$BACKUP_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
-    echo "[ERROR] Nama user tidak valid: $BACKUP_USER" >&2
-    exit 2
-fi
-
-if [ "$(id -u)" -eq 0 ] && [ "$BACKUP_USER" != "root" ]; then
-    if ! id "$BACKUP_USER" &> /dev/null; then
-        echo "User '$BACKUP_USER' belum ada; membuat (home /home/$BACKUP_USER)."
-        useradd --create-home --shell /bin/bash "$BACKUP_USER" \
-            || { echo "[ERROR] useradd gagal." >&2; exit 1; }
-    fi
-    if ! command -v runuser &> /dev/null; then
-        echo "[ERROR] runuser tidak ditemukan; jalankan manual: sudo -u $BACKUP_USER $DIR/setup.sh" >&2
-        exit 1
-    fi
-    chown -R "$BACKUP_USER": "$DIR" || exit 1
-    echo "Folder $DIR kini milik '$BACKUP_USER'; melanjutkan setup sebagai '$BACKUP_USER'."
-    exec runuser -u "$BACKUP_USER" -- bash "$DIR/setup.sh" --user "$BACKUP_USER" "$@"
-fi
 
 # ---------- helper ----------------------------------------------------------
 

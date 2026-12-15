@@ -38,13 +38,9 @@ Tool backup berbasis [restic](https://restic.net) untuk **database MySQL/MariaDB
 Kebutuhan: `restic` ≥ 0.14, `curl`, `flock`, dan klien database sesuai target (`mysqldump` untuk MySQL, `pg_dump` untuk PostgreSQL).
 
 ```bash
-sudo ./setup.sh   # jawab pertanyaan; config disimpan di .config (permission 600)
-./backup.sh       # coba jalankan manual
+./setup.sh      # jawab pertanyaan; config disimpan di .config (permission 600)
+./backup.sh     # coba jalankan manual
 ```
-
-Jika `setup.sh` dijalankan sebagai root, ia membuat user **`backup`** (bila belum ada), menyerahkan folder tool ke user itu, dan menjalankan sisa setup sebagai `backup`. Jadi `.config`, kunci SSH/rclone, dan cron semuanya milik `backup`, bukan root. Ganti nama user dengan `sudo ./setup.sh --user <nama>`. Jika dijalankan sebagai user biasa, setup berjalan untuk user itu.
-
-Karena backup berjalan sebagai `backup`, user itu harus bisa **membaca** folder yang di-backup, misalnya `sudo setfacl -R -m u:backup:rX /var/www` (atau masukkan ke grup yang sesuai). Kunci SSH untuk repo SFTP ditaruh di `/home/backup/.ssh`, dan pemindahan folder tool setelah setup butuh `chown -R backup:` lagi.
 
 `setup.sh` menanyakan:
 
