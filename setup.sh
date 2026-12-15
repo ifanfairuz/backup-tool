@@ -135,6 +135,9 @@ case "$REPLY" in
         ;;
     3)
         ask_required "Path repo lokal (mis. /mnt/backup/restic)"; repo="$REPLY"
+        echo "  Agar puller bisa membaca repo lewat SFTP, setelah tiap backup repo diberi grup"
+        echo "  di bawah ini dan permission baca grup. Kosongkan untuk melewati."
+        ask "Grup pembaca repo" "backup"; repo_group="$REPLY"
         ;;
     4)
         command -v rclone &> /dev/null || echo "  [WARN] rclone belum terpasang; pasang sebelum backup pertama."
@@ -155,6 +158,7 @@ case "$REPLY" in 1) compression=auto ;; 2) compression=max ;; 3) compression=off
 cfg RESTIC_REPOSITORY "$repo"
 cfg RESTIC_PASSWORD "$repo_pass"
 cfg RESTIC_COMPRESSION "$compression"
+[ -n "${repo_group:-}" ] && cfg REPO_GROUP "$repo_group"
 if [ -n "${aws_key:-}" ]; then
     cfg AWS_ACCESS_KEY_ID "$aws_key"
     cfg AWS_SECRET_ACCESS_KEY "$aws_secret"

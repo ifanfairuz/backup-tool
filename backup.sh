@@ -189,6 +189,19 @@ if [ "${#forget_args[@]}" -gt 0 ]; then
     fi
 fi
 
+# Repo lokal: beri grup REPO_GROUP dan permission baca grup agar puller bisa membaca
+# lewat SFTP. Dijalankan tiap run karena restic membuat file baru dengan mode 0600.
+# Hanya menyentuh yang belum sesuai (cepat untuk repo besar). Gagal = peringatan saja.
+if [ -n "${REPO_GROUP:-}" ] && [[ "$RESTIC_REPOSITORY" == /* ]]; then
+    if find "$RESTIC_REPOSITORY" ! -group "$REPO_GROUP" -exec chgrp "$REPO_GROUP" {} + \
+        && find "$RESTIC_REPOSITORY" -type d ! -perm -g=rx -exec chmod g+rx {} + \
+        && find "$RESTIC_REPOSITORY" -type f ! -perm -g=r -exec chmod g+r {} +; then
+        log "[INFO] Repo lokal dibaca oleh grup '$REPO_GROUP'"
+    else
+        log "[WARN] Gagal mengatur grup/permission repo ke '$REPO_GROUP' (user ini harus anggota grup itu)"
+    fi
+fi
+
 # Event "run selesai" ke puller (URL terpisah dari notifikasi per target).
 # Dikirim selalu; puller hanya memicu pull jika status success.
 if [ -n "${PULL_WEBHOOK_URL:-}" ]; then

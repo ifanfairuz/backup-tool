@@ -51,6 +51,8 @@ Kebutuhan: `restic` ≥ 0.14, `curl`, `flock`, dan klien database sesuai target 
 - **Webhook notifikasi** (opsional) dan **webhook puller** (opsional).
 - **Jadwal cron**, lalu entri cron dipasang otomatis.
 
+Jika repo berupa folder lokal dan **Grup pembaca repo** diisi (default `backup`), tiap selesai backup repo di-`chgrp` ke grup itu dan diberi permission baca grup (`g+rX`), supaya puller bisa membacanya lewat SFTP. User yang menjalankan backup harus anggota grup tersebut. Karena puller hanya punya akses baca, jalankan `restic copy` dengan `--no-lock` bila restic mengeluh tidak bisa menulis lock di repo sumber.
+
 Log ada di `backup.log`.
 
 ### Restore
