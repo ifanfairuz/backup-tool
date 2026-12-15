@@ -15,7 +15,8 @@ pub fn valid_name(s: &str) -> bool {
 }
 
 pub fn parse_repos(json: &str) -> Result<Vec<Repo>, String> {
-    let v: Value = serde_json::from_str(json).map_err(|e| format!("repos.json tidak valid: {e}"))?;
+    let v: Value =
+        serde_json::from_str(json).map_err(|e| format!("repos.json tidak valid: {e}"))?;
     let arr = v
         .as_array()
         .ok_or("repos.json harus berupa array [{\"name\":...,\"token\":...}]")?;
@@ -51,7 +52,8 @@ mod tests {
 
     #[test]
     fn parses_valid_list() {
-        let r = parse_repos(r#"[{"name":"web1","token":"a"},{"name":"db_2","token":"b"}]"#).unwrap();
+        let r =
+            parse_repos(r#"[{"name":"web1","token":"a"},{"name":"db_2","token":"b"}]"#).unwrap();
         assert_eq!(r.len(), 2);
         assert_eq!(r[0].name, "web1");
         assert_eq!(r[1].token, "b");
