@@ -11,6 +11,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+mod registry;
+
 use serde_json::Value;
 use subtle::ConstantTimeEq;
 use tiny_http::{Method, Request, Response, Server};
