@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Status backup</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f6f7f9; --card:#fff; --fg:#1b1f24; --mut:#667085; --line:#e4e7ec;
+          --ok:#127a45; --bad:#b42318; --run:#175cd3; --none:#667085; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14171c; --card:#1c2128; --fg:#e6e8eb; --mut:#98a2b3; --line:#2d333b;
+          --ok:#4cc38a; --bad:#ff7b72; --run:#6ea8fe; --none:#98a2b3; } }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:24px; background:var(--bg); color:var(--fg); font:15px/1.45 system-ui, sans-serif; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  #sub { color:var(--mut); margin-bottom:20px; font-size:13px; }
+  #err { display:none; background:var(--bad); color:#fff; padding:8px 12px; border-radius:6px; margin-bottom:16px; }
+  #repos { display:grid; gap:16px; grid-template-columns:repeat(auto-fill, minmax(340px, 1fr)); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .head { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px; }
+  .name { font-weight:600; font-size:16px; overflow-wrap:anywhere; }
+  .badge { font-size:12px; font-weight:600; padding:2px 10px; border-radius:999px; border:1.5px solid currentColor; white-space:nowrap; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .run { color:var(--run); } .none { color:var(--none); }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--mut); margin:12px 0 4px; }
+  dl { margin:0; display:grid; grid-template-columns:auto 1fr; gap:2px 12px; }
+  dt { color:var(--mut); } dd { margin:0; overflow-wrap:anywhere; }
+  .empty { color:var(--mut); }
+</style>
+</head>
+<body>
+<h1>Status backup</h1>
+<div id="sub">Memuat…</div>
+<div id="err">Tidak bisa memuat status.</div>
+<div id="repos"></div>
+<script>
+const fmtTime = s => s ? new Date(s * 1000).toLocaleString() : '-';
+const fmtSize = n => { const u = ['B','KiB','MiB','GiB','TiB']; let i = 0; n = Number(n) || 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return (i ? n.toFixed(1) : n) + ' ' + u[i]; };
+const fmtDur = s => { s = Math.round(Number(s) || 0); return s >= 60 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : s + 's'; };
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function rows(pairs) {
+  const dl = el('dl');
+  for (const [k, v] of pairs) { dl.append(el('dt', '', k), el('dd', '', String(v))); }
+  return dl;
+}
+function state(r) {
+  if (r.pull.running) return ['Berjalan', 'run'];
+  if (r.pull.ok === false || (r.backup && r.backup.severity === 'critical')) return ['Gagal', 'bad'];
+  if (r.pull.ok === true) return ['Sukses', 'ok'];
+  return ['Belum ada data', 'none'];
+}
+function card(r) {
+  const c = el('div', 'card');
+  const [label, cls] = state(r);
+  const head = el('div', 'head');
+  head.append(el('span', 'name', r.name), el('span', 'badge ' + cls, label + (r.pull.pending ? ' · antre' : '')));
+  c.append(head, el('h2', '', 'Backup terakhir'));
+  if (r.backup) {
+    const b = r.backup;
+    c.append(rows([['Waktu', fmtTime(b.at)], ['Hasil', b.severity === 'info' ? 'sukses' : b.severity],
+      ['Target gagal', b.failures], ['Data baru', fmtSize(b.size_bytes)], ['Durasi', fmtDur(b.duration_seconds)],
+      ['Host', b.backup_host || '-'], ['Ringkasan', b.title || '-']]));
+  } else c.append(el('div', 'empty', 'Belum ada webhook diterima.'));
+  c.append(el('h2', '', 'Pull terakhir'));
+  const p = r.pull;
+  if (p.finished_at || p.running) {
+    c.append(rows([['Mulai', fmtTime(p.started_at)], ['Selesai', p.running ? '-' : fmtTime(p.finished_at)],
+      ['Durasi', p.running ? '-' : fmtDur(p.duration_secs)],
+      ['Exit code', p.exit_code === null ? '-' : p.exit_code]]));
+  } else c.append(el('div', 'empty', 'Belum pernah pull.'));
+  return c;
+}
+async function refresh() {
+  try {
+    const res = await fetch('/api/status', { cache: 'no-store' });
+    if (!res.ok) throw new Error(res.status);
+    const data = await res.json();
+    document.getElementById('repos').replaceChildren(...data.repos.map(card));
+    document.getElementById('sub').textContent = data.repos.length + ' repo · diperbarui ' + new Date().toLocaleTimeString();
+    document.getElementById('err').style.display = 'none';
+  } catch (e) {
+    document.getElementById('err').style.display = 'block';
+  }
+}
+refresh();
+setInterval(refresh, 10000);
+</script>
+</body>
+</html>

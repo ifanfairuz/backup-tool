@@ -17,10 +17,10 @@ mod registry;
 mod state;
 
 use registry::{parse_repos, Repo};
-use serde_json::Value;
-use state::{backup_from_event, RepoStatus};
+use serde_json::{json, Value};
+use state::{backup_from_event, status_json, RepoStatus};
 use subtle::ConstantTimeEq;
-use tiny_http::{Method, Request, Response, Server};
+use tiny_http::{Header, Method, Request, Response, Server};
 
 const MAX_BODY: usize = 64 * 1024;
 const DEFAULT_LISTEN: &str = "127.0.0.1:8787";
@@ -381,25 +381,176 @@ fn handle_webhook(repo: &RepoCtx, auth: Option<&str>, body: &[u8]) -> (u16, &'st
     (202, "accepted\n")
 }
 
-fn route(req: &mut Request, app: &Arc<App>) -> (u16, &'static str) {
+struct Reply {
+    code: u16,
+    body: String,
+    ctype: &'static str,
+    headers: Vec<(&'static str, String)>,
+}
+
+impl Reply {
+    fn text(code: u16, body: &str) -> Reply {
+        Reply {
+            code,
+            body: body.to_string(),
+            ctype: "text/plain; charset=utf-8",
+            headers: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum UiAuth {
+    Ok,
+    /// Token benar via query: set cookie lalu redirect ke "/"
+    SetCookie,
+    Denied,
+}
+
+fn ct_eq(a: &str, b: &str) -> bool {
+    a.as_bytes().ct_eq(b.as_bytes()).into()
+}
+
+/// Izin akses UI: dengan ui_token -> Bearer/cookie/query; tanpa -> hanya loopback.
+fn ui_allowed(
+    ui_token: Option<&str>,
+    peer_is_loopback: bool,
+    auth_header: Option<&str>,
+    cookie: Option<&str>,
+    query_token: Option<&str>,
+) -> UiAuth {
+    let Some(t) = ui_token else {
+        return if peer_is_loopback {
+            UiAuth::Ok
+        } else {
+            UiAuth::Denied
+        };
+    };
+    if authorized(auth_header, t) {
+        return UiAuth::Ok;
+    }
+    let from_cookie = cookie.and_then(|c| {
+        c.split(';')
+            .filter_map(|kv| kv.trim().strip_prefix("puller_ui="))
+            .next()
+    });
+    if from_cookie.is_some_and(|v| ct_eq(v, t)) {
+        return UiAuth::Ok;
+    }
+    if query_token.is_some_and(|v| ct_eq(v, t)) {
+        return UiAuth::SetCookie;
+    }
+    UiAuth::Denied
+}
+
+fn cookie_safe(t: &str) -> bool {
+    t.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+}
+
+fn api_status(app: &App) -> Value {
+    let mut repos: Vec<Value> = app
+        .repos
+        .iter()
+        .map(|r| status_json(&r.name, &r.ctl.lock().unwrap().status))
+        .collect();
+    repos.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    json!({ "repos": repos })
+}
+
+const UI_HTML: &str = include_str!("ui.html");
+
+fn header_value(req: &Request, name: &'static str) -> Option<String> {
+    req.headers()
+        .iter()
+        .find(|h| h.field.equiv(name))
+        .map(|h| h.value.as_str().to_string())
+}
+
+fn query_param(url: &str, key: &str) -> Option<String> {
+    url.split_once('?')?.1.split('&').find_map(|kv| {
+        kv.strip_prefix(key)
+            .and_then(|r| r.strip_prefix('='))
+            .map(str::to_string)
+    })
+}
+
+fn ui_route(req: &Request, app: &App, path: &str) -> Reply {
+    let auth = ui_allowed(
+        app.ui_token.as_deref(),
+        req.remote_addr().is_some_and(|a| a.ip().is_loopback()),
+        header_value(req, "Authorization").as_deref(),
+        header_value(req, "Cookie").as_deref(),
+        query_param(req.url(), "token").as_deref(),
+    );
+    match auth {
+        UiAuth::Denied => {
+            return Reply::text(
+                403,
+                if app.ui_token.is_some() {
+                    "forbidden: token UI diperlukan\n"
+                } else {
+                    "forbidden: UI hanya untuk localhost; set PULLER_UI_TOKEN (--ui-token) untuk akses dari host lain\n"
+                },
+            )
+        }
+        UiAuth::SetCookie if path == "/" => {
+            let t = app.ui_token.as_deref().unwrap_or("");
+            let mut r = Reply::text(303, "");
+            r.headers.push(("Location", "/".to_string()));
+            if cookie_safe(t) {
+                r.headers.push((
+                    "Set-Cookie",
+                    format!("puller_ui={t}; HttpOnly; SameSite=Strict; Path=/"),
+                ));
+            }
+            return r;
+        }
+        _ => {}
+    }
+    if path == "/" {
+        Reply {
+            code: 200,
+            body: UI_HTML.to_string(),
+            ctype: "text/html; charset=utf-8",
+            headers: vec![("Cache-Control", "no-store".to_string())],
+        }
+    } else {
+        Reply {
+            code: 200,
+            body: api_status(app).to_string(),
+            ctype: "application/json",
+            headers: vec![("Cache-Control", "no-store".to_string())],
+        }
+    }
+}
+
+fn route(req: &mut Request, app: &Arc<App>) -> Reply {
     let method = req.method().clone();
     let path = req.url().split('?').next().unwrap_or("").to_string();
 
     if path == "/healthz" {
         return if method == Method::Get {
-            (200, "ok\n")
+            Reply::text(200, "ok\n")
         } else {
-            (405, "method not allowed\n")
+            Reply::text(405, "method not allowed\n")
+        };
+    }
+    if path == "/" || path == "/api/status" {
+        return if method == Method::Get {
+            ui_route(req, app, &path)
+        } else {
+            Reply::text(405, "method not allowed\n")
         };
     }
     if !(path == "/webhook" || path.starts_with("/webhook/")) {
-        return (404, "not found\n");
+        return Reply::text(404, "not found\n");
     }
     let Some(repo) = webhook_repo(app, &path) else {
-        return (404, "not found\n");
+        return Reply::text(404, "not found\n");
     };
     if method != Method::Post {
-        return (405, "method not allowed\n");
+        return Reply::text(405, "method not allowed\n");
     }
 
     let auth = req
@@ -409,11 +560,11 @@ fn route(req: &mut Request, app: &Arc<App>) -> (u16, &'static str) {
         .map(|h| h.value.as_str().to_string());
     // Cek token sebelum membaca body agar klien tanpa token tidak memakai memori
     if !authorized(auth.as_deref(), &repo.token) {
-        return (401, "unauthorized\n");
+        return Reply::text(401, "unauthorized\n");
     }
 
     if req.body_length().is_some_and(|n| n > MAX_BODY) {
-        return (413, "payload too large\n");
+        return Reply::text(413, "payload too large\n");
     }
     let mut body = Vec::new();
     if req
@@ -422,17 +573,17 @@ fn route(req: &mut Request, app: &Arc<App>) -> (u16, &'static str) {
         .read_to_end(&mut body)
         .is_err()
     {
-        return (400, "cannot read body\n");
+        return Reply::text(400, "cannot read body\n");
     }
     if body.len() > MAX_BODY {
-        return (413, "payload too large\n");
+        return Reply::text(413, "payload too large\n");
     }
 
     let (code, msg) = handle_webhook(repo, auth.as_deref(), &body);
     if code == 202 {
         persist(app);
     }
-    (code, msg)
+    Reply::text(code, msg)
 }
 
 fn main() {
@@ -482,8 +633,17 @@ fn main() {
         let app = Arc::clone(&app);
         // Satu thread per request agar klien lambat tidak memblokir yang lain
         thread::spawn(move || {
-            let (code, msg) = route(&mut req, &app);
-            let _ = req.respond(Response::from_string(msg).with_status_code(code));
+            let r = route(&mut req, &app);
+            let mut resp = Response::from_string(r.body).with_status_code(r.code);
+            if let Ok(h) = Header::from_bytes("Content-Type", r.ctype) {
+                resp.add_header(h);
+            }
+            for (k, v) in r.headers {
+                if let Ok(h) = Header::from_bytes(k, v) {
+                    resp.add_header(h);
+                }
+            }
+            let _ = req.respond(resp);
         });
     }
 }
@@ -628,6 +788,70 @@ mod tests {
     fn invalid_json_400() {
         let r = RepoCtx::new("a", "t", RepoStatus::default());
         assert_eq!(handle_webhook(&r, Some("Bearer t"), b"{").0, 400);
+    }
+
+    #[test]
+    fn ui_loopback_ok_without_token() {
+        assert_eq!(ui_allowed(None, true, None, None, None), UiAuth::Ok);
+        assert_eq!(ui_allowed(None, false, None, None, None), UiAuth::Denied);
+    }
+
+    #[test]
+    fn ui_token_modes() {
+        let t = Some("sek");
+        assert_eq!(
+            ui_allowed(t, false, Some("Bearer sek"), None, None),
+            UiAuth::Ok
+        );
+        assert_eq!(
+            ui_allowed(t, false, None, Some("a=b; puller_ui=sek"), None),
+            UiAuth::Ok
+        );
+        assert_eq!(
+            ui_allowed(t, false, None, None, Some("sek")),
+            UiAuth::SetCookie
+        );
+        assert_eq!(
+            ui_allowed(t, true, None, None, Some("salah")),
+            UiAuth::Denied
+        );
+        assert_eq!(
+            ui_allowed(t, true, None, Some("puller_ui=x"), None),
+            UiAuth::Denied
+        );
+        // dengan ui_token, loopback saja tidak cukup
+        assert_eq!(ui_allowed(t, true, None, None, None), UiAuth::Denied);
+    }
+
+    #[test]
+    fn api_status_sorted_and_no_tokens() {
+        let app = app_with(&[("zeta", "TOKEN-Z"), ("alpha", "TOKEN-A")], false);
+        let s = api_status(&app);
+        let names: Vec<&str> = s["repos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["alpha", "zeta"]);
+        assert!(!s.to_string().contains("TOKEN"));
+    }
+
+    #[test]
+    fn ui_html_never_uses_innerhtml() {
+        assert!(!UI_HTML.contains("innerHTML"));
+        assert!(UI_HTML.contains("textContent"));
+    }
+
+    #[test]
+    fn query_param_and_cookie_safe() {
+        assert_eq!(
+            query_param("/?a=1&token=xyz", "token").as_deref(),
+            Some("xyz")
+        );
+        assert_eq!(query_param("/", "token"), None);
+        assert!(cookie_safe("abc-1_2.~"));
+        assert!(!cookie_safe("a;b"));
     }
 
     #[test]
