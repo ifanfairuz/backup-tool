@@ -7,10 +7,11 @@
 #   docker build --build-arg WITH_RCLONE=1 -t backup-tool-puller pull/   # jika repo sumber via rclone
 #
 # Setup awal (interaktif, menulis config ke volume /data):
-#   docker run -it --rm -v puller-data:/data --entrypoint /app/setup-pull.sh backup-tool-puller
+#   docker run -it --rm -v puller-data:/data --entrypoint /app/setup-pull.sh backup-tool-puller <nama-repo>
+#   (ulangi per repo; daftar repo + token ditulis ke /data/repos.json)
 # Jalankan server:
 #   docker run -d --name puller -p 8787:8787 -v puller-data:/data \
-#       -e PULLER_TOKEN=<token> backup-tool-puller
+#       -e PULLER_UI_TOKEN=<token> backup-tool-puller
 #
 # Catatan: repo lokal yang dibuat di setup harus berada di bawah /data (mis. /data/repo).
 # Repo sumber SFTP butuh kunci SSH: mount ke /home/puller/.ssh (read-only).
@@ -47,6 +48,7 @@ RUN chmod 755 /app/pull.sh /app/setup-pull.sh
 ENV PULLER_LISTEN=0.0.0.0:8787 \
     PULLER_PULL_DIR=/app \
     PULL_DATA_DIR=/data \
+    PULLER_REPOS=/data/repos.json \
     HOME=/home/puller
 
 USER puller
@@ -56,5 +58,5 @@ EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget -q -O /dev/null http://127.0.0.1:8787/healthz || exit 1
 
-# PULLER_TOKEN wajib diberikan saat `docker run` (tidak ada di image)
+# PULLER_UI_TOKEN diberikan saat `docker run` (tidak ada di image); tanpa itu UI hanya untuk localhost
 ENTRYPOINT ["/sbin/tini", "--", "backup-tool-puller"]

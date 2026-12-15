@@ -28,9 +28,9 @@ Tool backup berbasis [restic](https://restic.net) untuk **database MySQL/MariaDB
 | `setup.sh` | Setup interaktif backup: tulis `.config`, pasang cron |
 | `backup.sh` | Menjalankan backup (dipanggil cron) |
 | `send-notification.sh` | Kirim notifikasi hasil backup ke webhook |
-| `pull/setup-pull.sh`, `pull/pull.sh` | Setup dan jalankan pull (Linux) |
+| `pull/setup-pull.sh [nama]`, `pull/pull.sh [nama]` | Setup dan jalankan pull per repo (Linux) |
 | `pull/setup-pull.ps1`, `pull/pull.ps1` | Setup dan jalankan pull (Windows) |
-| `pull/server/` | Server webhook puller (Rust) |
+| `pull/server/` | Server webhook puller + halaman status (Rust) |
 | `pull/Dockerfile` | Image Docker puller |
 
 ## 1. Backup
@@ -93,20 +93,39 @@ cd pull
 
 ## 4. Puller otomatis (webhook)
 
-Supaya pull jalan sendiri setelah backup sukses, jalankan server puller di mesin yang sama dengan repo lokal:
+Supaya pull jalan sendiri setelah backup sukses, jalankan server puller di mesin yang sama dengan repo lokal. Satu server bisa melayani **banyak repo**: tiap repo punya sumber, repo lokal, URL webhook, dan token sendiri, dan pull antar-repo berjalan paralel.
 
 ```bash
-cd pull/server
+cd pull
+./setup-pull.sh web1     # config .config-pull-web1, lalu didaftarkan di repos.json
+./setup-pull.sh db       # repo kedua, dst.
+# setup mencetak URL webhook (/webhook/<nama>) dan token untuk tiap repo
+
+cd server
 cargo build --release
-./target/release/backup-tool-puller --token RAHASIA --listen 0.0.0.0:8787
+./target/release/backup-tool-puller --listen 0.0.0.0:8787 --ui-token RAHASIA
 ```
 
-Lalu di `./setup.sh` (sisi backup), isi **URL webhook puller** `http://<host-puller>:8787/webhook` dan token yang sama.
+`repos.json` (dibuat oleh `setup-pull`, bisa juga ditulis tangan):
+
+```json
+[{"name": "web1", "token": "…"}, {"name": "db", "token": "…"}]
+```
+
+`name` 1–32 karakter `A-Z a-z 0-9 _ -`. Di `./setup.sh` (sisi backup), isi **URL webhook puller** `http://<host-puller>:8787/webhook/<nama>` dan token repo itu. Log per repo ada di `pull-<nama>.log`.
 
 - Pull hanya dipicu oleh event "run selesai" yang sukses.
-- Webhook yang datang saat pull berjalan digabung menjadi satu pull lanjutan.
+- Webhook yang datang saat pull berjalan digabung menjadi satu pull lanjutan (per repo).
 - Server memakai HTTP biasa. Pasang di jaringan privat atau di belakang reverse proxy TLS.
-- Opsi lain: `--pull-dir`, atau env `PULLER_TOKEN`, `PULLER_LISTEN`, `PULLER_PULL_DIR`. Lihat `--help`.
+- Opsi lain: `--pull-dir`, `--data-dir`, `--repos`, atau env `PULLER_LISTEN`, `PULLER_PULL_DIR`, `PULL_DATA_DIR`, `PULLER_REPOS`. Lihat `--help`.
+- **Mode satu repo (kompatibel):** tanpa `repos.json`, `--token RAHASIA` menjalankan satu repo `default` di `/webhook` dengan `.config-pull`, seperti versi lama.
+
+### Halaman status
+
+Buka `http://<host-puller>:8787/` untuk melihat status tiap repo: backup terakhir (waktu, hasil, target gagal, data baru, durasi) dan pull terakhir (mulai, selesai, durasi, exit code), lengkap dengan badge sukses/gagal/berjalan. Halaman memperbarui diri tiap 10 detik. Data sama tersedia sebagai JSON di `/api/status`. Status disimpan di `state.json` di data dir, jadi tetap ada setelah restart.
+
+- Dengan `--ui-token` (atau `PULLER_UI_TOKEN`): buka `/?token=<token>` sekali (token disimpan di cookie), atau kirim header `Authorization: Bearer <token>`.
+- Tanpa `--ui-token`: halaman hanya bisa dibuka dari localhost. Di Docker, atau di belakang reverse proxy, **wajib** isi `PULLER_UI_TOKEN`. Reverse proxy di mesin yang sama membuat semua klien terlihat sebagai localhost, jadi jangan andalkan aturan ini di sana.
 
 ### Docker
 
@@ -114,13 +133,13 @@ Lalu di `./setup.sh` (sisi backup), isi **URL webhook puller** `http://<host-pul
 # build (tambah --build-arg WITH_RCLONE=1 jika sumber via rclone)
 docker build -t backup-tool-puller pull/
 
-# setup awal, config disimpan di volume /data
+# setup tiap repo, config dan repos.json disimpan di volume /data
 docker run -it --rm -v puller-data:/data \
-  --entrypoint /app/setup-pull.sh backup-tool-puller
+  --entrypoint /app/setup-pull.sh backup-tool-puller web1
 
-# jalankan server
+# jalankan server (PULLER_UI_TOKEN wajib agar halaman status bisa dibuka)
 docker run -d --name puller -p 8787:8787 -v puller-data:/data \
-  -e PULLER_TOKEN=RAHASIA backup-tool-puller
+  -e PULLER_UI_TOKEN=RAHASIA backup-tool-puller
 ```
 
 Saat setup, taruh repo lokal di bawah `/data` (mis. `/data/repo`). Image juga dipublikasikan ke `ghcr.io/<owner>/backup-tool-puller` oleh CI.

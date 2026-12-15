@@ -10,6 +10,7 @@
 *.log
 .backup.lock
 .pull.lock
+.pull-*.lock
 
 # Build Rust
 target/
@@ -19,3 +20,9 @@ target/
 .idea/
 .vscode/
 *.swp
+
+# Puller multi-repo: config per repo, daftar repo (berisi token), status
+.config-pull-*
+repos.json
+state.json
+.superpowers/
