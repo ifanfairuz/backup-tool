@@ -1,9 +1,11 @@
 //! backup-tool-puller: server webhook kecil.
 //!
 //! Menerima event "run backup selesai" dari backup.sh dan menjalankan pull
-//! (pull.sh di Linux, pull.ps1 di Windows). Webhook yang datang saat pull
+//! (pull.sh di Linux, pull.ps1 di Windows) per repo. Tiap repo punya webhook
+//! (/webhook/<nama>), token, dan worker sendiri. Webhook yang datang saat pull
 //! berjalan digabung menjadi satu pull lanjutan.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,48 +16,100 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 mod registry;
 mod state;
 
+use registry::{parse_repos, Repo};
 use serde_json::Value;
+use state::{backup_from_event, RepoStatus};
 use subtle::ConstantTimeEq;
 use tiny_http::{Method, Request, Response, Server};
 
 const MAX_BODY: usize = 64 * 1024;
 const DEFAULT_LISTEN: &str = "127.0.0.1:8787";
+const LEGACY_NAME: &str = "default";
 
 const HELP: &str = "\
-backup-tool-puller - jalankan pull saat backup selesai sukses
+backup-tool-puller - jalankan pull per repo saat backup selesai sukses
 
 Pemakaian:
-  backup-tool-puller --token <token> [--listen <addr:port>] [--pull-dir <folder>]
+  backup-tool-puller [--repos <repos.json>] [--listen <addr:port>]
+                     [--pull-dir <folder>] [--data-dir <folder>]
+                     [--ui-token <token>]
+  backup-tool-puller --token <token> ...        (mode satu repo, kompatibel)
 
 Opsi (env sebagai cadangan):
-  --token     / PULLER_TOKEN      Token Bearer (wajib)
+  --repos     / PULLER_REPOS      Daftar repo [{\"name\":..,\"token\":..}]
+                                  (default <data-dir>/repos.json)
   --listen    / PULLER_LISTEN     Alamat dengar (default 127.0.0.1:8787)
   --pull-dir  / PULLER_PULL_DIR   Folder berisi pull.sh / pull.ps1
                                   (default: folder induk dari folder server ini)
+  --data-dir  / PULL_DATA_DIR     Folder config/log/state (default = pull-dir)
+  --ui-token  / PULLER_UI_TOKEN   Token halaman status. Tanpa ini, halaman
+                                  hanya bisa dibuka dari localhost.
+  --token     / PULLER_TOKEN      Mode satu repo: tanpa repos.json, satu repo
+                                  \"default\" di /webhook memakai .config-pull
 
 Endpoint:
-  POST /webhook   Authorization: Bearer <token>; memicu pull untuk event
-                  metadata.target == \"run\" dengan severity == \"info\"
-  GET  /healthz   cek hidup
+  POST /webhook/<nama>   Authorization: Bearer <token repo>; memicu pull untuk
+                         event metadata.target == \"run\" dengan severity == \"info\"
+  POST /webhook          hanya di mode satu repo
+  GET  /healthz          cek hidup
 
-Di backup, isi PULL_WEBHOOK_URL (http://<host>:<port>/webhook) dan
+Di backup, isi PULL_WEBHOOK_URL (http://<host>:<port>/webhook/<nama>) dan
 PULL_WEBHOOK_TOKEN lewat setup.sh. HTTP biasa: pasang di jaringan privat atau
 di belakang reverse proxy TLS.
 ";
 
 struct Config {
     listen: String,
-    token: String,
     pull_dir: PathBuf,
+    data_dir: PathBuf,
+    repos: Vec<Repo>,
+    legacy: bool,
+    ui_token: Option<String>,
 }
 
 #[derive(Default)]
-struct State {
+struct Ctl {
     pending: bool,
     last_key: Option<String>,
+    status: RepoStatus,
 }
 
-type Shared = Arc<(Mutex<State>, Condvar)>;
+struct RepoCtx {
+    name: String,
+    token: String,
+    ctl: Mutex<Ctl>,
+    cv: Condvar,
+}
+
+impl RepoCtx {
+    fn new(name: &str, token: &str, status: RepoStatus) -> Arc<Self> {
+        Arc::new(RepoCtx {
+            name: name.to_string(),
+            token: token.to_string(),
+            ctl: Mutex::new(Ctl {
+                status,
+                ..Ctl::default()
+            }),
+            cv: Condvar::new(),
+        })
+    }
+}
+
+struct App {
+    repos: Vec<Arc<RepoCtx>>,
+    pull_dir: PathBuf,
+    data_dir: PathBuf,
+    ui_token: Option<String>,
+    legacy: bool,
+    save_lock: Mutex<()>,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 fn log(msg: &str) {
     let secs = SystemTime::now()
@@ -93,8 +147,13 @@ fn format_utc(secs: u64) -> String {
 
 fn parse_config() -> Result<Config, String> {
     let mut listen = std::env::var("PULLER_LISTEN").ok();
-    let mut token = std::env::var("PULLER_TOKEN").ok();
+    let mut token = std::env::var("PULLER_TOKEN").ok().filter(|t| !t.is_empty());
     let mut pull_dir = std::env::var("PULLER_PULL_DIR").ok().map(PathBuf::from);
+    let mut data_dir = std::env::var("PULL_DATA_DIR").ok().map(PathBuf::from);
+    let mut repos_path = std::env::var("PULLER_REPOS").ok().map(PathBuf::from);
+    let mut ui_token = std::env::var("PULLER_UI_TOKEN")
+        .ok()
+        .filter(|t| !t.is_empty());
 
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -105,15 +164,14 @@ fn parse_config() -> Result<Config, String> {
                 std::process::exit(0);
             }
             "--listen" => listen = Some(value("--listen")?),
-            "--token" => token = Some(value("--token")?),
+            "--token" => token = Some(value("--token")?).filter(|t| !t.is_empty()),
             "--pull-dir" => pull_dir = Some(PathBuf::from(value("--pull-dir")?)),
+            "--data-dir" => data_dir = Some(PathBuf::from(value("--data-dir")?)),
+            "--repos" => repos_path = Some(PathBuf::from(value("--repos")?)),
+            "--ui-token" => ui_token = Some(value("--ui-token")?).filter(|t| !t.is_empty()),
             other => return Err(format!("opsi tidak dikenal: {other}")),
         }
     }
-
-    let token = token
-        .filter(|t| !t.is_empty())
-        .ok_or("token wajib (--token atau PULLER_TOKEN)")?;
 
     let pull_dir = match pull_dir {
         Some(p) => p,
@@ -123,16 +181,40 @@ fn parse_config() -> Result<Config, String> {
             .map(Path::to_path_buf)
             .ok_or("tidak bisa menentukan --pull-dir")?,
     };
+    let data_dir = data_dir.unwrap_or_else(|| pull_dir.clone());
 
     let script = pull_script(&pull_dir);
     if !script.is_file() {
         return Err(format!("skrip pull tidak ditemukan: {}", script.display()));
     }
 
+    let repos_path = repos_path.unwrap_or_else(|| data_dir.join("repos.json"));
+    let (repos, legacy) = if repos_path.is_file() {
+        let text = std::fs::read_to_string(&repos_path)
+            .map_err(|e| format!("{}: {e}", repos_path.display()))?;
+        (parse_repos(&text)?, false)
+    } else if let Some(t) = token {
+        (
+            vec![Repo {
+                name: LEGACY_NAME.to_string(),
+                token: t,
+            }],
+            true,
+        )
+    } else {
+        return Err(format!(
+            "tidak ada {} dan tidak ada --token/PULLER_TOKEN",
+            repos_path.display()
+        ));
+    };
+
     Ok(Config {
         listen: listen.unwrap_or_else(|| DEFAULT_LISTEN.to_string()),
-        token,
         pull_dir,
+        data_dir,
+        repos,
+        legacy,
+        ui_token,
     })
 }
 
@@ -153,59 +235,171 @@ fn should_trigger(v: &Value) -> bool {
     v["metadata"]["target"] == "run" && v["severity"] == "info"
 }
 
-fn run_pull(dir: &Path) {
+/// Jalankan skrip pull untuk satu repo; `name` None = mode satu repo (tanpa argumen).
+/// Mengembalikan (exit code, durasi detik).
+fn run_pull(dir: &Path, name: Option<&str>) -> (Option<i32>, f64) {
     let script = pull_script(dir);
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("powershell");
         c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(&script);
+        if let Some(n) = name {
+            c.args(["-Name", n]);
+        }
         c
     } else {
         let mut c = Command::new("bash");
         c.arg(&script);
+        if let Some(n) = name {
+            c.arg(n);
+        }
         c
     };
     cmd.current_dir(dir);
 
-    log(&format!("pull dimulai: {}", script.display()));
+    let label = name.unwrap_or(LEGACY_NAME);
+    log(&format!("[{label}] pull dimulai: {}", script.display()));
     let start = Instant::now();
-    match cmd.status() {
-        Ok(s) if s.success() => log(&format!(
-            "pull selesai sukses ({:.1}s)",
-            start.elapsed().as_secs_f32()
-        )),
-        Ok(s) => log(&format!(
-            "pull GAGAL, exit {} ({:.1}s)",
-            s.code().map_or("sinyal".to_string(), |c| c.to_string()),
-            start.elapsed().as_secs_f32()
-        )),
-        Err(e) => log(&format!("pull tidak bisa dijalankan: {e}")),
+    let result = cmd.status();
+    let secs = start.elapsed().as_secs_f32();
+    match result {
+        Ok(s) if s.success() => {
+            log(&format!("[{label}] pull selesai sukses ({secs:.1}s)"));
+            (Some(0), secs as f64)
+        }
+        Ok(s) => {
+            log(&format!(
+                "[{label}] pull GAGAL, exit {} ({secs:.1}s)",
+                s.code().map_or("sinyal".to_string(), |c| c.to_string())
+            ));
+            (s.code(), secs as f64)
+        }
+        Err(e) => {
+            log(&format!("[{label}] pull tidak bisa dijalankan: {e}"));
+            (None, secs as f64)
+        }
     }
 }
 
-fn worker(shared: Shared, dir: PathBuf) {
-    let (lock, cv) = &*shared;
+fn persist(app: &App) {
+    let _g = app.save_lock.lock().unwrap();
+    let all: BTreeMap<String, RepoStatus> = app
+        .repos
+        .iter()
+        .map(|r| (r.name.clone(), r.ctl.lock().unwrap().status.clone()))
+        .collect();
+    if let Err(e) = state::save(&app.data_dir.join("state.json"), &all) {
+        log(&format!("gagal menyimpan state.json: {e}"));
+    }
+}
+
+fn worker(app: Arc<App>, repo: Arc<RepoCtx>) {
     loop {
         {
-            let mut s = lock.lock().unwrap();
-            while !s.pending {
-                s = cv.wait(s).unwrap();
+            let mut c = repo.ctl.lock().unwrap();
+            while !c.pending {
+                c = repo.cv.wait(c).unwrap();
             }
-            s.pending = false;
+            c.pending = false;
+            c.status.pull.pending = false;
+            c.status.pull.running = true;
+            c.status.pull.started_at = now();
         }
-        run_pull(&dir);
+        let name = (!app.legacy).then_some(repo.name.as_str());
+        let (code, secs) = run_pull(&app.pull_dir, name);
+        {
+            let mut c = repo.ctl.lock().unwrap();
+            let p = &mut c.status.pull;
+            p.running = false;
+            p.finished_at = now();
+            p.duration_secs = secs;
+            p.exit_code = code;
+            p.ok = Some(code == Some(0));
+        }
+        persist(&app);
     }
 }
 
-fn route(req: &mut Request, shared: &Shared, token: &str) -> (u16, &'static str) {
+/// Cari repo dari path `/webhook/<nama>`; `/webhook` hanya di mode satu repo.
+fn webhook_repo<'a>(app: &'a App, path: &str) -> Option<&'a Arc<RepoCtx>> {
+    let name = if path == "/webhook" {
+        if !app.legacy {
+            return None;
+        }
+        LEGACY_NAME
+    } else {
+        path.strip_prefix("/webhook/")?
+    };
+    app.repos.iter().find(|r| r.name == name)
+}
+
+fn handle_webhook(repo: &RepoCtx, auth: Option<&str>, body: &[u8]) -> (u16, &'static str) {
+    if !authorized(auth, &repo.token) {
+        return (401, "unauthorized\n");
+    }
+    let Ok(v) = serde_json::from_slice::<Value>(body) else {
+        return (400, "invalid json\n");
+    };
+    let is_run = v["metadata"]["target"] == "run";
+
+    let key = v["idempotency_key"].as_str().map(str::to_string);
+    let mut c = repo.ctl.lock().unwrap();
+    if is_run {
+        // Status backup dicatat untuk run sukses maupun gagal
+        if key.is_none() || c.last_key != key {
+            c.status.backup = Some(backup_from_event(&v, now()));
+        }
+    }
+    if !should_trigger(&v) {
+        log(&format!(
+            "[{}] event diterima, bukan run sukses: tidak memicu pull",
+            repo.name
+        ));
+        return (202, "ignored\n");
+    }
+    if key.is_some() && c.last_key == key {
+        log(&format!(
+            "[{}] event duplikat (idempotency_key sama): diabaikan",
+            repo.name
+        ));
+        return (202, "duplicate\n");
+    }
+    c.last_key = key;
+    let merged = c.pending;
+    c.pending = true;
+    c.status.pull.pending = true;
+    repo.cv.notify_one();
+    log(&format!(
+        "[{}] {}",
+        repo.name,
+        if merged {
+            "event run sukses diterima: digabung dengan pull yang menunggu"
+        } else {
+            "event run sukses diterima: pull dijadwalkan"
+        }
+    ));
+    (202, "accepted\n")
+}
+
+fn route(req: &mut Request, app: &Arc<App>) -> (u16, &'static str) {
     let method = req.method().clone();
     let path = req.url().split('?').next().unwrap_or("").to_string();
 
-    match (method, path.as_str()) {
-        (Method::Get, "/healthz") => return (200, "ok\n"),
-        (Method::Post, "/webhook") => {}
-        (_, "/healthz") | (_, "/webhook") => return (405, "method not allowed\n"),
-        _ => return (404, "not found\n"),
+    if path == "/healthz" {
+        return if method == Method::Get {
+            (200, "ok\n")
+        } else {
+            (405, "method not allowed\n")
+        };
+    }
+    if !(path == "/webhook" || path.starts_with("/webhook/")) {
+        return (404, "not found\n");
+    }
+    let Some(repo) = webhook_repo(app, &path) else {
+        return (404, "not found\n");
+    };
+    if method != Method::Post {
+        return (405, "method not allowed\n");
     }
 
     let auth = req
@@ -213,7 +407,8 @@ fn route(req: &mut Request, shared: &Shared, token: &str) -> (u16, &'static str)
         .iter()
         .find(|h| h.field.equiv("Authorization"))
         .map(|h| h.value.as_str().to_string());
-    if !authorized(auth.as_deref(), token) {
+    // Cek token sebelum membaca body agar klien tanpa token tidak memakai memori
+    if !authorized(auth.as_deref(), &repo.token) {
         return (401, "unauthorized\n");
     }
 
@@ -233,32 +428,11 @@ fn route(req: &mut Request, shared: &Shared, token: &str) -> (u16, &'static str)
         return (413, "payload too large\n");
     }
 
-    let Ok(v) = serde_json::from_slice::<Value>(&body) else {
-        return (400, "invalid json\n");
-    };
-
-    if !should_trigger(&v) {
-        log("event diterima, bukan run sukses: diabaikan");
-        return (202, "ignored\n");
+    let (code, msg) = handle_webhook(repo, auth.as_deref(), &body);
+    if code == 202 {
+        persist(app);
     }
-
-    let key = v["idempotency_key"].as_str().map(str::to_string);
-    let (lock, cv) = &**shared;
-    let mut s = lock.lock().unwrap();
-    if key.is_some() && s.last_key == key {
-        log("event duplikat (idempotency_key sama): diabaikan");
-        return (202, "duplicate\n");
-    }
-    s.last_key = key;
-    let merged = s.pending;
-    s.pending = true;
-    cv.notify_one();
-    log(if merged {
-        "event run sukses diterima: digabung dengan pull yang menunggu"
-    } else {
-        "event run sukses diterima: pull dijadwalkan"
-    });
-    (202, "accepted\n")
+    (code, msg)
 }
 
 fn main() {
@@ -278,26 +452,37 @@ fn main() {
         }
     };
 
-    let shared: Shared = Arc::new((Mutex::new(State::default()), Condvar::new()));
-    {
-        let shared = Arc::clone(&shared);
-        let dir = cfg.pull_dir.clone();
-        thread::spawn(move || worker(shared, dir));
+    let mut saved = state::load(&cfg.data_dir.join("state.json"));
+    let repos: Vec<Arc<RepoCtx>> = cfg
+        .repos
+        .iter()
+        .map(|r| RepoCtx::new(&r.name, &r.token, saved.remove(&r.name).unwrap_or_default()))
+        .collect();
+    let app = Arc::new(App {
+        repos,
+        pull_dir: cfg.pull_dir,
+        data_dir: cfg.data_dir,
+        ui_token: cfg.ui_token,
+        legacy: cfg.legacy,
+        save_lock: Mutex::new(()),
+    });
+    for repo in &app.repos {
+        let (app, repo) = (Arc::clone(&app), Arc::clone(repo));
+        thread::spawn(move || worker(app, repo));
     }
 
     log(&format!(
-        "backup-tool-puller aktif di http://{} (pull-dir: {})",
+        "backup-tool-puller aktif di http://{} ({} repo, pull-dir: {})",
         cfg.listen,
-        cfg.pull_dir.display()
+        app.repos.len(),
+        app.pull_dir.display()
     ));
 
-    let token = Arc::new(cfg.token);
     for mut req in server.incoming_requests() {
-        let shared = Arc::clone(&shared);
-        let token = Arc::clone(&token);
+        let app = Arc::clone(&app);
         // Satu thread per request agar klien lambat tidak memblokir yang lain
         thread::spawn(move || {
-            let (code, msg) = route(&mut req, &shared, &token);
+            let (code, msg) = route(&mut req, &app);
             let _ = req.respond(Response::from_string(msg).with_status_code(code));
         });
     }
@@ -329,6 +514,120 @@ mod tests {
         assert!(!should_trigger(&crit));
         assert!(!should_trigger(&other));
         assert!(!should_trigger(&Value::Null));
+    }
+
+    fn app_with(names: &[(&str, &str)], legacy: bool) -> App {
+        App {
+            repos: names
+                .iter()
+                .map(|(n, t)| RepoCtx::new(n, t, RepoStatus::default()))
+                .collect(),
+            pull_dir: PathBuf::new(),
+            data_dir: PathBuf::new(),
+            ui_token: None,
+            legacy,
+            save_lock: Mutex::new(()),
+        }
+    }
+
+    const RUN_OK: &[u8] =
+        br#"{"idempotency_key":"k1","severity":"info","title":"ok","metadata":{"target":"run","failures":0}}"#;
+
+    fn pending(r: &RepoCtx) -> bool {
+        r.ctl.lock().unwrap().pending
+    }
+
+    #[test]
+    fn webhook_wrong_token_401() {
+        let r = RepoCtx::new("a", "tok", RepoStatus::default());
+        assert_eq!(handle_webhook(&r, Some("Bearer x"), RUN_OK).0, 401);
+        assert_eq!(handle_webhook(&r, None, RUN_OK).0, 401);
+        assert!(!pending(&r));
+    }
+
+    #[test]
+    fn token_of_other_repo_401_and_no_pull() {
+        let app = app_with(&[("a", "ta"), ("b", "tb")], false);
+        let b = webhook_repo(&app, "/webhook/b").unwrap();
+        assert_eq!(handle_webhook(b, Some("Bearer ta"), RUN_OK).0, 401);
+        assert!(!pending(b));
+    }
+
+    #[test]
+    fn repos_are_independent() {
+        let app = app_with(&[("a", "ta"), ("b", "tb")], false);
+        let a = webhook_repo(&app, "/webhook/a").unwrap();
+        let b = webhook_repo(&app, "/webhook/b").unwrap();
+        assert_eq!(handle_webhook(a, Some("Bearer ta"), RUN_OK).0, 202);
+        assert!(pending(a));
+        assert!(!pending(b));
+        // key sama di repo lain bukan duplikat
+        assert_eq!(handle_webhook(b, Some("Bearer tb"), RUN_OK).1, "accepted\n");
+        assert!(pending(b));
+    }
+
+    #[test]
+    fn unknown_repo_and_legacy_routes() {
+        let app = app_with(&[("a", "ta")], false);
+        assert!(webhook_repo(&app, "/webhook/zzz").is_none());
+        assert!(webhook_repo(&app, "/webhook").is_none());
+        assert!(webhook_repo(&app, "/webhook/a").is_some());
+        let legacy = app_with(&[(LEGACY_NAME, "t")], true);
+        assert!(webhook_repo(&legacy, "/webhook").is_some());
+    }
+
+    #[test]
+    fn run_info_triggers_and_records_backup() {
+        let r = RepoCtx::new("a", "t", RepoStatus::default());
+        assert_eq!(
+            handle_webhook(&r, Some("Bearer t"), RUN_OK),
+            (202, "accepted\n")
+        );
+        let c = r.ctl.lock().unwrap();
+        assert!(c.pending && c.status.pull.pending);
+        assert_eq!(c.status.backup.as_ref().unwrap().title, "ok");
+    }
+
+    #[test]
+    fn run_critical_records_backup_but_no_pull() {
+        let r = RepoCtx::new("a", "t", RepoStatus::default());
+        let body =
+            br#"{"severity":"critical","title":"gagal","metadata":{"target":"run","failures":2}}"#;
+        assert_eq!(
+            handle_webhook(&r, Some("Bearer t"), body),
+            (202, "ignored\n")
+        );
+        let c = r.ctl.lock().unwrap();
+        assert!(!c.pending);
+        let b = c.status.backup.as_ref().unwrap();
+        assert_eq!((b.severity.as_str(), b.failures), ("critical", 2));
+    }
+
+    #[test]
+    fn non_run_event_ignored() {
+        let r = RepoCtx::new("a", "t", RepoStatus::default());
+        let body = br#"{"severity":"info","metadata":{"target":"mysql:app"}}"#;
+        assert_eq!(handle_webhook(&r, Some("Bearer t"), body).1, "ignored\n");
+        assert!(r.ctl.lock().unwrap().status.backup.is_none());
+    }
+
+    #[test]
+    fn duplicate_key_ignored_and_pending_merges() {
+        let r = RepoCtx::new("a", "t", RepoStatus::default());
+        assert_eq!(handle_webhook(&r, Some("Bearer t"), RUN_OK).1, "accepted\n");
+        assert_eq!(
+            handle_webhook(&r, Some("Bearer t"), RUN_OK).1,
+            "duplicate\n"
+        );
+        let k2 = br#"{"idempotency_key":"k2","severity":"info","metadata":{"target":"run"}}"#;
+        assert_eq!(handle_webhook(&r, Some("Bearer t"), k2).1, "accepted\n");
+        assert!(pending(&r));
+    }
+
+    #[test]
+    fn invalid_json_400() {
+        let r = RepoCtx::new("a", "t", RepoStatus::default());
+        assert_eq!(handle_webhook(&r, Some("Bearer t"), b"{").0, 400);
     }
 
     #[test]
