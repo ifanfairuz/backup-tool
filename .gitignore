@@ -1,6 +1,7 @@
 # Config berisi kredensial (password repo, kunci S3, token) - jangan pernah di-commit
 .config
 .config.bak
+.config.tmp
 .config-pull
 .config-pull.bak
 .config-pull.json

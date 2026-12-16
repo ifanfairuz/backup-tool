@@ -42,6 +42,8 @@ Kebutuhan: `restic` ≥ 0.14, `curl`, `flock`, dan klien database sesuai target 
 ./backup.sh     # coba jalankan manual
 ```
 
+Jalankan `./setup.sh` lagi untuk mengubah setting: Enter mempertahankan nilai lama, `-` mengosongkan isian opsional.
+
 `setup.sh` menanyakan:
 
 - **Repo restic**: S3 / S3-compatible, SFTP, folder lokal, atau rclone.
