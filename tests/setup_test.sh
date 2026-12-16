@@ -138,7 +138,32 @@ test_fresh() {
     has '0 2 * * *' "$T/cron"
 }
 
-for t in test_enter_keeps_all test_unknown_backend_kept test_env_not_leaked test_eof_aborts test_edit test_fresh; do
+test_at_schedule_kept() {
+    seed
+    printf '@daily "%s/backup.sh" >/dev/null 2>&1 # backup-tool\n' "$T" > "$T/cron"
+    cp "$T/cron" "$T/cron.before"
+    yes '' | run
+    [ "$(cat "$T/cron.before")" = "$(cat "$T/cron")" ] || fail "cron berubah: $(cat "$T/cron")"
+}
+
+test_backup_failure_keeps_config() {
+    seed
+    printf '#!/bin/sh\nexit 1\n' > "$T/bin/cp"
+    chmod +x "$T/bin/cp"
+    yes '' | run
+    local rc=${PIPESTATUS[1]}
+    { [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; } || fail "exit $rc"
+    cmp -s "$T/before" "$T/.config" || fail ".config berubah"
+}
+
+test_retention_hint() {
+    seed
+    yes '' | run
+    has 'Isi - untuk melewati satu kategori' "$T/out"
+}
+
+for t in test_enter_keeps_all test_unknown_backend_kept test_env_not_leaked test_eof_aborts test_edit test_fresh \
+    test_at_schedule_kept test_backup_failure_keeps_config test_retention_hint; do
     ok=1
     "$t"
     if [ "$ok" -eq 1 ]; then echo "PASS $t"; else echo "FAIL $t"; fails=$((fails + 1)); fi

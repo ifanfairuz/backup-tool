@@ -383,7 +383,7 @@ fi
 # ---------- retention -------------------------------------------------------
 
 section "Retention (restic forget --prune)"
-echo "Berapa snapshot yang disimpan per target. Kosongkan untuk melewati satu kategori."
+echo "Berapa snapshot yang disimpan per target. Isi - untuk melewati satu kategori."
 keep_def() { # nama_variabel default_setup_pertama
     if [ "$rerun" -eq 1 ]; then echo "${!1:-}"; else echo "$2"; fi
 }
@@ -423,7 +423,11 @@ fi
 [ "${#extra_lines[@]}" -gt 0 ] && CFG_LINES+=("${extra_lines[@]}")
 ( umask 077; printf '# Dibuat oleh setup.sh pada %s\n%s\n' "$(date '+%F %T')" "$(printf '%s\n' "${CFG_LINES[@]}")" > "$CONFIG.tmp" ) || exit 1
 chmod 600 "$CONFIG.tmp"
-[ "$rerun" -eq 1 ] && cp -p "$CONFIG" "$CONFIG.bak"
+if [ "$rerun" -eq 1 ] && ! cp -p "$CONFIG" "$CONFIG.bak"; then
+    echo "[ERROR] Gagal mencadangkan ke $CONFIG.bak; config tidak diubah." >&2
+    rm -f "$CONFIG.tmp"
+    exit 1
+fi
 mv "$CONFIG.tmp" "$CONFIG" || exit 1
 echo
 echo "[OK] Config ditulis ke $CONFIG (permission 600)"
@@ -459,13 +463,13 @@ section "Jadwal (cron)"
 
 sched_def="0 2 * * *"
 if [ "$rerun" -eq 1 ] && command -v crontab &> /dev/null; then
-    current="$(crontab -l 2> /dev/null | grep -m1 -e '# gcbackup$' -e '# backup-tool$' | awk '$1 !~ /^@/ { print $1, $2, $3, $4, $5 }')"
+    current="$(crontab -l 2> /dev/null | grep -m1 -e '# gcbackup$' -e '# backup-tool$' | awk '$1 ~ /^@/ { print $1; next } { print $1, $2, $3, $4, $5 }')"
     [ -n "$current" ] && sched_def="$current"
 fi
 
 while :; do
     ask "Jadwal cron (5 kolom)" "$sched_def"
-    [ "$(wc -w <<< "$REPLY")" -eq 5 ] && { sched="$REPLY"; break; }
+    if [ "$(wc -w <<< "$REPLY")" -eq 5 ] || [[ "$REPLY" =~ ^@[a-z]+$ ]]; then sched="$REPLY"; break; fi
     echo "  Harus 5 kolom, mis. '0 2 * * *'."
 done
 
