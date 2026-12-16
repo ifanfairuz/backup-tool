@@ -1,0 +1,38 @@
+# Puller: server webhook + restic. Jalankan dari folder pull/.
+#
+#   echo "PULLER_UI_TOKEN=$(openssl rand -hex 16)" > .env
+#   docker compose run --rm setup web1     # ulangi per repo; repo lokal taruh di /data (mis. /data/repo)
+#   docker compose up -d
+#
+# Variabel (di .env): PULLER_UI_TOKEN (wajib), PULLER_PORT (default 8787),
+# WITH_RCLONE=1 (sumber via rclone, bangun dengan `docker compose build`).
+
+x-puller: &puller
+  image: ghcr.io/ifanfairuz/backup-tool-puller:latest
+  build:
+    context: .
+    args:
+      WITH_RCLONE: ${WITH_RCLONE:-0}
+  volumes:
+    - puller-data:/data
+    # Repo sumber via SFTP: kunci SSH + known_hosts, harus bisa dibaca uid 10001
+    # - ./ssh:/home/puller/.ssh:ro
+
+services:
+  puller:
+    <<: *puller
+    restart: unless-stopped
+    ports:
+      - "${PULLER_PORT:-8787}:8787"
+    environment:
+      PULLER_UI_TOKEN: ${PULLER_UI_TOKEN:?isi PULLER_UI_TOKEN di file .env}
+
+  # Setup interaktif, hanya jalan lewat `docker compose run`
+  setup:
+    <<: *puller
+    profiles: [setup]
+    entrypoint: ["/app/setup-pull.sh"]
+
+volumes:
+  puller-data:
+    name: puller-data

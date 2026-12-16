@@ -146,6 +146,17 @@ docker run -d --name puller -p 8787:8787 -v puller-data:/data \
   -e PULLER_UI_TOKEN=RAHASIA backup-tool-puller
 ```
 
+### Docker Compose
+
+```bash
+cd pull
+echo "PULLER_UI_TOKEN=$(openssl rand -hex 16)" > .env
+docker compose run --rm setup web1   # ulangi per repo
+docker compose up -d
+```
+
+Port bisa diganti dengan `PULLER_PORT` di `.env`. Untuk sumber SFTP, aktifkan mount kunci SSH di `docker-compose.yml`.
+
 Saat setup, taruh repo lokal di bawah `/data` (mis. `/data/repo`). Image juga dipublikasikan ke `ghcr.io/<owner>/backup-tool-puller` oleh CI.
 
 ## Pengembangan

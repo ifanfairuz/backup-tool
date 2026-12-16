@@ -6,3 +6,6 @@
 *.ps1
 Dockerfile
 .dockerignore
+.env
+ssh
+docker-compose.yml

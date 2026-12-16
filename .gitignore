@@ -27,3 +27,9 @@ target/
 repos.json
 state.json
 .superpowers/
+
+# Docker Compose (token)
+.env
+
+# Kunci SSH untuk mount compose
+pull/ssh/
