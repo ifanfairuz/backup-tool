@@ -232,7 +232,7 @@ case "$kind" in
     3)
         ask_required "Path repo lokal (mis. /mnt/backup/restic)" "$old_path"; repo="$REPLY"
         echo "  Agar puller bisa membaca repo lewat SFTP, setelah tiap backup repo diberi grup"
-        echo "  di bawah ini dan permission baca grup. Isi - untuk melewati."
+        echo "  di bawah ini dan permission baca-tulis grup. Isi - untuk melewati."
         [ "$old_kind" = 3 ] || repo_group="backup"
         ask_optional "Grup pembaca repo" "$repo_group"; repo_group="$REPLY"
         ;;
@@ -452,7 +452,17 @@ section "Repository"
       echo "Repository belum ada / tidak bisa diakses."
       read -r -p "Jalankan 'restic init' sekarang? [Y/n]: " a || exit 1
       if [[ "${a,,}" != n* ]]; then
-          restic init || echo "[ERROR] restic init gagal; periksa kredensial/koneksi lalu ulangi."
+          if restic init; then
+              # Repo lokal baru: langsung beri grup + rw grup (backup.sh mengulanginya tiap run)
+              if [ -n "${REPO_GROUP:-}" ] && [[ "$RESTIC_REPOSITORY" == /* ]]; then
+                  find "$RESTIC_REPOSITORY" -exec chgrp "$REPO_GROUP" {} + \
+                      && find "$RESTIC_REPOSITORY" -type d -exec chmod g+rwxs {} + \
+                      && find "$RESTIC_REPOSITORY" -type f -exec chmod g+rw {} + \
+                      || echo "  [WARN] Gagal mengatur grup/permission repo ke '$REPO_GROUP'."
+              fi
+          else
+              echo "[ERROR] restic init gagal; periksa kredensial/koneksi lalu ulangi."
+          fi
       fi
   fi
 )

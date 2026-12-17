@@ -53,7 +53,7 @@ Jalankan `./setup.sh` lagi untuk mengubah setting: Enter mempertahankan nilai la
 - **Webhook notifikasi** (opsional) dan **webhook puller** (opsional).
 - **Jadwal cron**, lalu entri cron dipasang otomatis.
 
-Jika repo berupa folder lokal dan **Grup pembaca repo** diisi (default `backup`), tiap selesai backup repo di-`chgrp` ke grup itu dan diberi permission baca grup (`g+rX`), supaya puller bisa membacanya lewat SFTP. User yang menjalankan backup harus anggota grup tersebut. Karena puller hanya punya akses baca, jalankan `restic copy` dengan `--no-lock` bila restic mengeluh tidak bisa menulis lock di repo sumber.
+Jika repo berupa folder lokal dan **Grup pembaca repo** diisi (default `backup`), tiap selesai backup repo di-`chgrp` ke grup itu dan diberi permission baca-tulis grup (`g+rwX`, folder juga setgid agar file baru mewarisi grup), supaya puller bisa membaca dan menulis lewat SFTP. User yang menjalankan backup harus anggota grup tersebut.
 
 Log ada di `backup.log`.
 
