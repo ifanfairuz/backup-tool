@@ -33,6 +33,102 @@ Tool backup berbasis [restic](https://restic.net) untuk **database MySQL/MariaDB
 | `pull/server/` | Server webhook puller + halaman status (Rust) |
 | `pull/Dockerfile` | Image Docker puller |
 
+## Getting started
+
+Contoh alur lengkap: server backup menyimpan repo restic di folder lokal, lalu mesin puller menyalinnya lewat SFTP. Jika tidak memakai puller, lewati langkah 2 dan 6.
+
+### 1. Pasang kebutuhan
+
+Di server backup: `restic` ≥ 0.14, `curl`, `flock`, dan klien database (`mysqldump` / `pg_dump`) sesuai target.
+
+```bash
+git clone <url-repo> backup-tool && cd backup-tool
+```
+
+### 2. Buat grup dan atur anggotanya
+
+Grup dipakai supaya puller (login SFTP sebagai user lain) bisa membaca dan menulis repo milik user backup. Lakukan di **server backup**:
+
+```bash
+# buat grup (nama bebas, default di setup.sh: backup)
+sudo groupadd backup
+
+# tambahkan user yang menjalankan cron backup
+sudo usermod -aG backup <user-backup>
+
+# tambahkan user yang dipakai puller untuk login SFTP (jika berbeda)
+sudo usermod -aG backup <user-sftp>
+
+# cek keanggotaan
+getent group backup
+```
+
+Keanggotaan grup baru berlaku setelah user **login ulang**. Untuk mencoba tanpa logout: `newgrp backup`, atau `sudo -iu <user-backup>`.
+
+Pengecekan: `id <user-backup>` harus menampilkan `backup`. Kalau user backup bukan anggota, `backup.sh` hanya menulis `[WARN] Gagal mengatur grup/permission` dan backup tetap jalan, tetapi puller tidak bisa mengakses repo.
+
+Jika user backup dan user SFTP adalah user yang sama, cukup satu `usermod`.
+
+### 3. Siapkan folder repo
+
+```bash
+sudo mkdir -p /mnt/backup/restic
+sudo chown <user-backup>:backup /mnt/backup/restic
+sudo chmod 2770 /mnt/backup/restic     # rwx untuk user+grup, setgid agar file baru ikut grup
+```
+
+### 4. Jalankan setup backup
+
+```bash
+./setup.sh
+```
+
+Jawaban penting:
+
+| Pertanyaan | Isi |
+|---|---|
+| Backend repository | `Lokal / mounted disk` |
+| Path repo lokal | `/mnt/backup/restic` |
+| Grup pembaca repo | `backup` (nama grup dari langkah 2; `-` untuk melewati) |
+| Password repository restic | Simpan di tempat aman. Kalau hilang, backup tidak bisa dibuka |
+| Target | Database dan/atau folder yang dibackup |
+| Retention | Jumlah snapshot harian/mingguan/bulanan/tahunan |
+| Jadwal cron | Mis. `0 2 * * *` (tiap jam 02:00) |
+
+Pada pertanyaan `Jalankan 'restic init' sekarang?` jawab `Y`. Repo langsung dibuat dan diberi grup serta permission baca-tulis grup.
+
+### 5. Coba backup manual
+
+```bash
+./backup.sh
+tail -n 20 backup.log
+ls -la /mnt/backup/restic      # grup harus 'backup', mode rw untuk grup
+```
+
+Hasil yang benar: log berakhir dengan `Selesai: 0 target gagal`, dan folder repo berstatus `drwxrws---` dengan grup `backup`. Cron akan mengulangi pengaturan grup/permission ini di tiap run.
+
+### 6. (Opsional) Puller di mesin lain
+
+Di mesin puller, buat kunci SSH khusus **tanpa passphrase** dan daftarkan ke user SFTP di server backup:
+
+```bash
+ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_restic
+ssh-copy-id -i ~/.ssh/id_restic.pub <user-sftp>@<host-backup>
+ssh -i ~/.ssh/id_restic <user-sftp>@<host-backup> id     # harus menampilkan grup backup
+```
+
+Lalu ikuti [bagian 4](#4-puller-otomatis-webhook): `./setup-pull.sh <nama>` (sumber `SFTP / SSH`, path `/mnt/backup/restic`), jalankan server puller, dan isi URL webhook serta token repo di `./setup.sh` sisi backup (jalankan ulang; Enter mempertahankan nilai lain).
+
+### 7. Verifikasi restore
+
+```bash
+set -a; . ./.config; set +a
+restic snapshots
+restic restore latest --target /tmp/pulih
+```
+
+Detail tiap bagian ada di bawah.
+
 ## 1. Backup
 
 Kebutuhan: `restic` ≥ 0.14, `curl`, `flock`, dan klien database sesuai target (`mysqldump` untuk MySQL, `pg_dump` untuk PostgreSQL).
