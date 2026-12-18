@@ -71,5 +71,13 @@ notify_failure_keeps_exit() {
     [ "$(cat "$T/rc")" = 0 ] || fail "exit code harus tetap 0"
 }
 
-for f in success_one_summary no_new_snapshots_still_sent copy_failure retention_failure notify_off notify_failure_keeps_exit; do t "$f"; done
+global_config_used() {
+    # notifikasi hanya di file global, tidak di config repo
+    NO_NOTIFY=1 new_env
+    printf 'NOTIFY_WEBHOOK_URL=http://g\nNOTIFY_CHANNEL_PATH=g:chan\n' > "$T/data/.config-notify"
+    run; valid_json
+    [ "$(nbodies)" = 1 ] || fail "bodies != 1"; has '"channel_path":"g:chan"'
+}
+
+for f in global_config_used success_one_summary no_new_snapshots_still_sent copy_failure retention_failure notify_off notify_failure_keeps_exit; do t "$f"; done
 [ "$fails" -eq 0 ] && echo "Semua lulus" || { echo "$fails gagal"; exit 1; }
