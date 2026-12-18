@@ -41,13 +41,15 @@ run_ts="$(date +%Y%m%d%H%M%S)"
 backup_host="$(hostname 2>/dev/null || echo unknown)"
 failures=0
 tmp_out="$(mktemp)"
-trap 'rm -f "$tmp_out"' EXIT
+results_file="$(mktemp)"
+trap 'rm -f "$tmp_out" "$results_file"' EXIT
 
 ts() { date '+%Y-%m-%d %H:%M:%S'; }
 log() { echo "[$(ts)] $*"; }
 
+# Catat hasil satu target; notifikasi dikirim sekali sebagai ringkasan di akhir run.
 notify() { # status stage name source snapshot size duration
-    bash "$NOTIFY" "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$run_ts" "$LOG_FILE"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$@" >> "$results_file"
 }
 
 # Ambil nilai dari baris summary JSON restic
@@ -203,13 +205,19 @@ if [ -n "${REPO_GROUP:-}" ] && [[ "$RESTIC_REPOSITORY" == /* ]]; then
     fi
 fi
 
-# Event "run selesai" ke puller (URL terpisah dari notifikasi per target).
+# Event "run selesai" ke puller (URL terpisah dari notifikasi ringkasan).
 # Dikirim selalu; puller hanya memicu pull jika status success.
+puller_status=off
 if [ -n "${PULL_WEBHOOK_URL:-}" ]; then
     if [ "$failures" -eq 0 ]; then run_status=success; run_stage=none; else run_status=failed; run_stage=run; fi
-    NOTIFY_WEBHOOK_URL="$PULL_WEBHOOK_URL" NOTIFY_WEBHOOK_TOKEN="${PULL_WEBHOOK_TOKEN:-}" \
-        bash "$NOTIFY" "$run_status" "$run_stage" run "$backup_host" "" 0 "$SECONDS" "$run_ts" "$LOG_FILE" "$failures"
+    pull_out="$(NOTIFY_WEBHOOK_URL="$PULL_WEBHOOK_URL" NOTIFY_WEBHOOK_TOKEN="${PULL_WEBHOOK_TOKEN:-}" \
+        bash "$NOTIFY" "$run_status" "$run_stage" run "$backup_host" "" 0 "$SECONDS" "$run_ts" "$LOG_FILE" "$failures" 2>&1)"
+    echo "$pull_out"
+    if [[ "$pull_out" == *"Notifikasi terkirim"* ]]; then puller_status=ok; else puller_status=failed; fi
 fi
+
+# Ringkasan run: satu notifikasi, dikirim paling akhir.
+bash "$NOTIFY" summary "$results_file" "$run_ts" "$LOG_FILE" "$puller_status"
 
 log "===== Selesai: $failures target gagal ====="
 [ "$failures" -eq 0 ]
