@@ -91,7 +91,7 @@ backup_database() { # engine host port user pass dbname
 
     local -a dump_cmd
     if [ "$engine" = "mysql" ]; then
-        dump_cmd=(mysqldump -h "$host" -P "$port" -u "$user" --single-transaction --routines --triggers --events "$db")
+        dump_cmd=(mysqldump -h "$host" -P "$port" -u "$user" --single-transaction --quick --max-allowed-packet=1G --routines --triggers --events "$db")
     else
         dump_cmd=(pg_dump -h "$host" -p "$port" -U "$user" --no-password "$db")
     fi
