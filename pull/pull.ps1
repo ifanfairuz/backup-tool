@@ -3,7 +3,7 @@
   Tarik snapshot dari repo restic sumber ke repo restic lokal (restic copy),
   lalu jalankan retention di repo lokal. Config: .config-pull.json (folder ini),
   atau .config-pull-<Name>.json bila -Name diberikan (satu config per repo).
-  Opsional: NotifyUrl/NotifyToken/NotifyChannel di config = satu notifikasi ringkasan per run.
+  Notifikasi global di .config-notify.json (NotifyUrl/NotifyToken/NotifyChannel) = satu ringkasan per run.
   Exit 0 jika sukses, 1 jika gagal, 2 jika config/argumen salah. Butuh PowerShell 5.1+ dan restic.exe di PATH.
 #>
 param([string]$Name = '')
@@ -27,6 +27,9 @@ if (-not (Get-Command restic -ErrorAction SilentlyContinue)) {
 }
 
 $cfg = Get-Content $ConfigPath -Raw | ConvertFrom-Json
+# Notifikasi global (satu file untuk semua repo), diisi oleh setup-pull.ps1
+$NotifyFile = if ($env:PULL_NOTIFY_CONFIG) { $env:PULL_NOTIFY_CONFIG } else { Join-Path $Dir '.config-notify.json' }
+$notifyCfg = if (Test-Path $NotifyFile) { Get-Content $NotifyFile -Raw | ConvertFrom-Json } else { $null }
 
 function Log([string]$Msg) {
     $line = "[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Msg
@@ -55,14 +58,14 @@ function Invoke-Restic {
 
 # Kirim satu ringkasan per run. Gagal kirim hanya WARN, tidak mengubah exit code.
 function Send-PullSummary([string]$CopyStatus, [string]$RetentionStatus, [int]$NewSnaps, [int]$Seconds) {
-    if (-not $cfg.NotifyUrl) { return }
+    if (-not $notifyCfg -or -not $notifyCfg.NotifyUrl) { return }
     $hostName = [Environment]::MachineName
     $repo = if ($Name) { $Name } else { 'default' }
     $ok = ($CopyStatus -eq 'ok' -and $RetentionStatus -ne 'failed')
     $title = if ($ok) { "Pull $repo berhasil: $NewSnaps snapshot baru" } else { "Pull $repo gagal" }
     $msg = "Host puller: $hostName`nRepo: $repo`nStatus: $(if ($ok) { 'success' } else { 'failed' })`nCopy: $CopyStatus`nSnapshot baru: $NewSnaps`nRetention: $RetentionStatus`nDurasi: ${Seconds}s"
     if (-not $ok -and (Test-Path $LogFile)) { $msg += "`n`nLog terakhir:`n" + ((Get-Content $LogFile -Tail 5) -join "`n") }
-    $channel = if ($cfg.NotifyChannel) { $cfg.NotifyChannel } else { 'server:puller' }
+    $channel = if ($notifyCfg.NotifyChannel) { $notifyCfg.NotifyChannel } else { 'server:puller' }
     $payload = [ordered]@{
         idempotency_key = "pull-$hostName-$repo-$runTs"
         channel_path    = $channel
@@ -76,9 +79,9 @@ function Send-PullSummary([string]$CopyStatus, [string]$RetentionStatus, [int]$N
         }
     }
     $headers = @{}
-    if ($cfg.NotifyToken) { $headers['Authorization'] = "Bearer $($cfg.NotifyToken)" }
+    if ($notifyCfg.NotifyToken) { $headers['Authorization'] = "Bearer $($notifyCfg.NotifyToken)" }
     try {
-        Invoke-RestMethod -Uri $cfg.NotifyUrl -Method Post -Headers $headers -ContentType 'application/json' `
+        Invoke-RestMethod -Uri $notifyCfg.NotifyUrl -Method Post -Headers $headers -ContentType 'application/json' `
             -Body ([Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json -Depth 5))) -TimeoutSec 10 | Out-Null
         Log "[INFO] Notifikasi pull terkirim: $repo"
     } catch {

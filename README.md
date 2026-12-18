@@ -238,7 +238,11 @@ Buka `http://<host-puller>:8787/` untuk melihat status tiap repo: backup terakhi
 
 ### Notifikasi puller
 
-`setup-pull` menanyakan webhook notifikasi per repo (URL, token Bearer, `channel_path`, default `server:puller`). Jika diaktifkan, `pull.sh` / `pull.ps1` mengirim **satu ringkasan per repo di akhir setiap run pull**: hasil copy, jumlah snapshot baru, hasil retention, durasi, dan 5 baris log terakhir jika gagal. Ringkasan dikirim juga saat tidak ada snapshot baru (severity `info`), supaya diam berarti puller bermasalah. Gagal mengirim tidak membuat pull gagal. Kosongkan URL untuk mematikan.
+Notifikasi puller bersifat **global**: satu pengaturan (URL, token Bearer, `channel_path`, default `server:puller`) berlaku untuk semua repo, disimpan di `.config-notify` (Windows: `.config-notify.json`) di data dir. Atur lewat `setup-pull`; pertanyaannya muncul di setiap setup repo dengan nilai global sekarang sebagai default, jadi cukup Enter untuk mempertahankannya.
+
+Jika diaktifkan, `pull.sh` / `pull.ps1` mengirim **satu ringkasan per repo di akhir setiap run pull**: hasil copy, jumlah snapshot baru, hasil retention, durasi, dan 5 baris log terakhir jika gagal. Ringkasan dikirim juga saat tidak ada snapshot baru (severity `info`), supaya diam berarti puller bermasalah. Gagal mengirim tidak membuat pull gagal. Jawab `n` pada "Aktifkan notifikasi?" untuk mematikan.
+
+`setup-pull` juga bisa **dijalankan ulang**: config repo yang ada dibaca sebagai default (Enter = tetap, `-` = kosongkan; password tidak ditampilkan), cadangan disimpan sebagai `.bak`, dan baris lain yang Anda tambah sendiri di config dipertahankan.
 
 ### Docker
 

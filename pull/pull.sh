@@ -30,6 +30,10 @@ if [ ! -f "$CONFIG" ]; then
 fi
 # shellcheck disable=SC1090
 source "$CONFIG"
+# Notifikasi global (satu file untuk semua repo), diisi oleh setup-pull.sh
+NOTIFY_FILE="${PULL_NOTIFY_CONFIG:-$DATA_DIR/.config-notify}"
+# shellcheck disable=SC1090
+[ -f "$NOTIFY_FILE" ] && source "$NOTIFY_FILE"
 
 exec > >(tee -a "$LOG_FILE") 2>&1
 

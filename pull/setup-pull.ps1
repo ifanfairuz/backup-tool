@@ -32,11 +32,20 @@ function AskRequired([string]$Prompt, [string]$Default = '') {
     }
 }
 
-function AskSecret([string]$Prompt) {
-    $s = Read-Host $Prompt -AsSecureString
+function AskOptional([string]$Prompt, [string]$Default = '') {  # "-" = kosongkan
+    $r = Ask $Prompt $Default
+    if ($r -eq '-') { return '' }
+    return $r
+}
+
+function AskSecret([string]$Prompt, [string]$Old = '') {  # Enter = tetap, "-" = kosongkan
+    $hint = if ($Old) { ' [Enter = tetap, - = kosongkan]' } else { '' }
+    $s = Read-Host "$Prompt$hint" -AsSecureString
     $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)
-    try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) }
+    try { $r = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) }
     finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
+    if ($Old) { if ($r -eq '') { return $Old } elseif ($r -eq '-') { return '' } }
+    return $r
 }
 
 function AskYn([string]$Prompt, [string]$Default = 'y') {
@@ -51,11 +60,12 @@ function AskYn([string]$Prompt, [string]$Default = 'y') {
     }
 }
 
-function AskChoice([string]$Prompt, [string[]]$Options) {
+function AskChoice([string]$Prompt, [string[]]$Options, [int]$Default = 0) {
     Write-Host $Prompt
     for ($i = 0; $i -lt $Options.Count; $i++) { Write-Host ("  {0}) {1}" -f ($i + 1), $Options[$i]) }
     while ($true) {
-        $r = Read-Host "Pilihan [1-$($Options.Count)]"
+        $r = Read-Host "Pilihan [1-$($Options.Count)]$(if ($Default) { " [$Default]" })"
+        if (-not $r -and $Default) { return $Default }
         $n = 0
         if ([int]::TryParse($r, [ref]$n) -and $n -ge 1 -and $n -le $Options.Count) { return $n }
     }
@@ -63,7 +73,7 @@ function AskChoice([string]$Prompt, [string[]]$Options) {
 
 function AskNumber([string]$Prompt, [string]$Default = '') {
     while ($true) {
-        $r = Ask $Prompt $Default
+        $r = AskOptional $Prompt $Default
         if ($r -eq '' -or $r -match '^\d+$') { return $r }
         Write-Host '  Masukkan angka.'
     }
@@ -90,83 +100,118 @@ if ($verText -match 'restic (\d+)\.(\d+)') {
     }
 }
 
+# Config lama dipakai sebagai default (Enter = tetap). Notifikasi bersifat global.
+$old = $null
 if (Test-Path $Config) {
-    Write-Host ''
-    if (-not (AskYn "$(Split-Path $Config -Leaf) sudah ada. Timpa? (cadangan: .bak)" 'n')) {
-        Write-Host 'Dibatalkan.'; exit 0
-    }
+    $old = Get-Content $Config -Raw | ConvertFrom-Json
     Copy-Item $Config "$Config.bak" -Force
+    Write-Host ''
+    Write-Host "Config ditemukan ($(Split-Path $Config -Leaf)), Enter untuk mempertahankan nilai. Cadangan: .bak"
 }
+function Old([string]$Key, [string]$Default = '') {
+    if ($old -and $old.PSObject.Properties[$Key]) { return [string]$old.$Key }
+    return $Default
+}
+$NotifyFile = Join-Path $Dir '.config-notify.json'
+$gNotify = $null
+if (Test-Path $NotifyFile) { $gNotify = Get-Content $NotifyFile -Raw | ConvertFrom-Json }
 
 # ---------- repo sumber -----------------------------------------------------
 
 Section 'Repository sumber (yang ditarik)'
 
-$awsKey = ''; $awsSecret = ''; $awsRegion = ''
-$choice = AskChoice 'Backend repository sumber:' @('S3 / S3-compatible', 'SFTP / SSH', 'Lokal / mounted disk / share', 'rclone')
+$oldRepo = Old 'SrcRepository'
+$oldKind = 0
+if ($oldRepo -like 's3:*') { $oldKind = 1 } elseif ($oldRepo -like 'sftp:*') { $oldKind = 2 }
+elseif ($oldRepo -like 'rclone:*') { $oldKind = 4 } elseif ($oldRepo) { $oldKind = 3 }
+$choice = AskChoice 'Backend repository sumber:' @('S3 / S3-compatible', 'SFTP / SSH', 'Lokal / mounted disk / share', 'rclone') $oldKind
+
+# Nilai lama hanya berlaku bila backend tidak diganti.
+$awsKey = ''; $awsSecret = ''; $awsRegion = ''; $srcPassOld = ''
+$oEp = ''; $oBucket = ''; $oPrefix = ''; $oHost = ''; $oUser = ''; $oPath = ''
+if ($choice -eq $oldKind) {
+    $awsKey = Old 'AwsAccessKeyId'; $awsSecret = Old 'AwsSecretKey'; $awsRegion = Old 'AwsRegion'
+    $srcPassOld = Old 'SrcPassword'
+    switch ($choice) {
+        1 { if ($oldRepo -match '^s3:(https?://[^/]+)/([^/]+)(?:/(.*))?$') { $oEp = $Matches[1]; $oBucket = $Matches[2]; $oPrefix = $Matches[3] } }
+        2 { if ($oldRepo -match '^sftp:(?:([^@]+)@)?([^:]+):(.*)$') { $oUser = $Matches[1]; $oHost = $Matches[2]; $oPath = $Matches[3] } }
+        3 { $oPath = $oldRepo }
+        4 { $oPath = $oldRepo -replace '^rclone:', '' }
+    }
+}
 switch ($choice) {
     1 {
-        $ep = AskRequired 'Endpoint (mis. https://s3.amazonaws.com)'
+        $ep = AskRequired 'Endpoint (mis. https://s3.amazonaws.com)' $oEp
         $scheme = if ($ep -like 'http://*') { 'http' } else { 'https' }
         $ep = ($ep -replace '^https?://', '').TrimEnd('/')
-        $bucket = AskRequired 'Bucket'
-        $prefix = (Ask 'Prefix/folder di dalam bucket (opsional)' '').TrimStart('/')
+        $bucket = AskRequired 'Bucket' $oBucket
+        $prefix = (AskOptional 'Prefix/folder di dalam bucket (opsional)' $oPrefix).TrimStart('/')
         $srcRepo = "s3:${scheme}://$ep/$bucket"
         if ($prefix) { $srcRepo += "/$prefix" }
-        $awsKey = AskRequired 'AWS_ACCESS_KEY_ID'
-        $awsSecret = AskSecret 'AWS_SECRET_ACCESS_KEY'
-        $awsRegion = Ask 'Region (opsional)' ''
+        $awsKey = AskRequired 'AWS_ACCESS_KEY_ID' $awsKey
+        $awsSecret = AskSecret 'AWS_SECRET_ACCESS_KEY' $awsSecret
+        $awsRegion = AskOptional 'Region (opsional)' $awsRegion
     }
     2 {
         if (-not (Get-Command ssh -ErrorAction SilentlyContinue)) {
             Write-Host '  [WARN] ssh tidak ada di PATH. Aktifkan "OpenSSH Client" di Windows Optional Features.'
         }
-        $h = AskRequired 'Host SFTP'
-        $u = AskRequired 'User' $env:USERNAME
-        $p = AskRequired 'Path repo di server'
+        $h = AskRequired 'Host SFTP' $oHost
+        $u = AskRequired 'User' $(if ($oUser) { $oUser } else { $env:USERNAME })
+        $p = AskRequired 'Path repo di server' $oPath
         $srcRepo = "sftp:${u}@${h}:$p"
         Write-Host '  Catatan: SFTP memakai kunci SSH; pastikan login tanpa password sudah jalan.'
     }
-    3 { $srcRepo = AskRequired 'Path repo sumber (mis. D:\restic atau \\server\share\restic)' }
+    3 { $srcRepo = AskRequired 'Path repo sumber (mis. D:\restic atau \\server\share\restic)' $oPath }
     4 {
         if (-not (Get-Command rclone -ErrorAction SilentlyContinue)) {
             Write-Host '  [WARN] rclone belum terpasang; pasang sebelum pull.'
         }
-        $srcRepo = 'rclone:' + (AskRequired 'Remote rclone dan path (mis. b2:bucket/restic)')
+        $srcRepo = 'rclone:' + (AskRequired 'Remote rclone dan path (mis. b2:bucket/restic)' $oPath)
     }
 }
-$srcPass = AskSecret 'Password repository sumber'
+$srcPass = AskSecret 'Password repository sumber' $srcPassOld
+if (-not $srcPass) { Write-Host '[ERROR] Password sumber wajib diisi.'; exit 1 }
 
 # ---------- repo lokal ------------------------------------------------------
 
 Section 'Repository lokal (tujuan)'
 
-$localRepo = AskRequired 'Path repo lokal' (Join-Path $env:USERPROFILE 'backup-tool-repo')
-while ($true) {
-    $localPass = AskSecret 'Password repo lokal (boleh beda dari sumber)'
-    $again = AskSecret 'Ulangi password'
-    if ($localPass -and $localPass -ceq $again) { break }
-    Write-Host '  Kosong atau tidak sama, ulangi.'
+$oldLocal = Old 'LocalRepository'
+$localRepo = AskRequired 'Path repo lokal' $(if ($oldLocal) { $oldLocal } else { Join-Path $env:USERPROFILE 'backup-tool-repo' })
+if ($oldLocal -and $localRepo -ceq $oldLocal -and (Old 'LocalPassword')) {
+    $localPass = AskSecret 'Password repo lokal' (Old 'LocalPassword')
+    if (-not $localPass) { Write-Host '[ERROR] Password lokal wajib diisi.'; exit 1 }
+} else {
+    while ($true) {
+        $localPass = AskSecret 'Password repo lokal (boleh beda dari sumber)'
+        $again = AskSecret 'Ulangi password'
+        if ($localPass -and $localPass -ceq $again) { break }
+        Write-Host '  Kosong atau tidak sama, ulangi.'
+    }
 }
 
 # ---------- retention -------------------------------------------------------
 
 Section 'Retention repo lokal'
 Write-Host 'Hanya berlaku di repo lokal. Kosongkan semuanya untuk menyimpan semua snapshot (tanpa prune).'
-$keepDaily   = AskNumber 'keep-daily' '7'
-$keepWeekly  = AskNumber 'keep-weekly' '4'
-$keepMonthly = AskNumber 'keep-monthly' '6'
-$keepYearly  = AskNumber 'keep-yearly' '1'
+$keepDaily   = AskNumber 'keep-daily' (Old 'KeepDaily' '7')
+$keepWeekly  = AskNumber 'keep-weekly' (Old 'KeepWeekly' '4')
+$keepMonthly = AskNumber 'keep-monthly' (Old 'KeepMonthly' '6')
+$keepYearly  = AskNumber 'keep-yearly' (Old 'KeepYearly' '1')
 
 # ---------- notifikasi ------------------------------------------------------
 
-Section 'Notifikasi webhook'
-Write-Host 'Satu ringkasan dikirim di akhir setiap pull repo ini (hasil copy, snapshot baru, retention).'
+Section 'Notifikasi webhook (berlaku untuk semua repo)'
+Write-Host "Satu ringkasan dikirim di akhir setiap pull. Disimpan di $(Split-Path $NotifyFile -Leaf), dipakai bersama semua repo."
+$gUrl = if ($gNotify) { [string]$gNotify.NotifyUrl } else { '' }
+$gToken = if ($gNotify) { [string]$gNotify.NotifyToken } else { '' }
+$gChannel = if ($gNotify) { [string]$gNotify.NotifyChannel } else { '' }
 $notifyUrl = ''; $notifyToken = ''; $notifyChannel = ''
-if (AskYn 'Aktifkan notifikasi?' 'n') {
-    $notifyUrl = AskRequired 'URL webhook'
-    $notifyToken = AskSecret 'Token Bearer (kosong jika tidak perlu)'
-    $notifyChannel = Ask 'channel_path' 'server:puller'
+if (AskYn 'Aktifkan notifikasi?' $(if ($gUrl) { 'y' } else { 'n' })) {
+    $notifyUrl = AskRequired 'URL webhook' $gUrl
+    $notifyToken = AskSecret 'Token Bearer (kosong jika tidak perlu)' $gToken
+    $notifyChannel = Ask 'channel_path' $(if ($gChannel) { $gChannel } else { 'server:puller' })
 }
 
 # ---------- tulis config ----------------------------------------------------
@@ -183,14 +228,15 @@ $obj = [ordered]@{
     KeepWeekly      = $keepWeekly
     KeepMonthly     = $keepMonthly
     KeepYearly      = $keepYearly
-    NotifyUrl       = $notifyUrl
-    NotifyToken     = $notifyToken
-    NotifyChannel   = $notifyChannel
 }
 # Buat file kosong, batasi ACL ke user saat ini, baru isi (tanpa jendela terbuka)
 New-Item -ItemType File -Path $Config -Force | Out-Null
 & icacls $Config /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
 $obj | ConvertTo-Json | Set-Content -Path $Config -Encoding UTF8
+New-Item -ItemType File -Path $NotifyFile -Force | Out-Null
+& icacls $NotifyFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
+[ordered]@{ NotifyUrl = $notifyUrl; NotifyToken = $notifyToken; NotifyChannel = $notifyChannel } |
+    ConvertTo-Json | Set-Content -Path $NotifyFile -Encoding UTF8
 Write-Host ''
 Write-Host "[OK] Config ditulis ke $Config (hanya user $env:USERNAME yang bisa membaca)"
 
