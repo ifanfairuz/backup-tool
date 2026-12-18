@@ -174,7 +174,11 @@ restic dump latest /db-namadb.sql | psql namadb    # pulihkan database PostgreSQ
 
 ## 2. Notifikasi
 
-Jika URL webhook diisi, `send-notification.sh` mengirim satu pesan JSON per target (berhasil atau gagal) dengan token Bearer opsional. Kegagalan mengirim notifikasi **tidak** membuat backup gagal.
+Jika URL webhook diisi, `backup.sh` mengumpulkan hasil semua target lalu mengirim **satu pesan ringkasan per run** lewat `send-notification.sh`, dengan token Bearer opsional. Pesan dikirim paling akhir, setelah retention dan setelah event ke puller.
+
+Isi ringkasan: jumlah target berhasil/gagal, total data baru, total durasi, status puller, dan daftar target yang gagal beserta tahapnya (plus 5 baris log terakhir). Severity `critical` jika ada target gagal, `info` jika semua berhasil.
+
+Status puller (`ok` / `failed` / `off`) hanya menandakan apakah pemicu ke puller terkirim, bukan hasil pull-nya. Kegagalan mengirim notifikasi **tidak** membuat backup gagal.
 
 ## 3. Pull ke repo lokal
 
