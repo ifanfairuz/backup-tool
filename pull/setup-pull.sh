@@ -143,9 +143,10 @@ fi
 NOTIFY_FILE="$DATA_DIR/.config-notify"
 g_url=""; g_token=""; g_channel=""
 if [ -f "$NOTIFY_FILE" ]; then
-    g_url="$( source "$NOTIFY_FILE" > /dev/null 2>&1; printf '%s' "${NOTIFY_WEBHOOK_URL:-}" )"
-    g_token="$( source "$NOTIFY_FILE" > /dev/null 2>&1; printf '%s' "${NOTIFY_WEBHOOK_TOKEN:-}" )"
-    g_channel="$( source "$NOTIFY_FILE" > /dev/null 2>&1; printf '%s' "${NOTIFY_CHANNEL_PATH:-}" )"
+    # shellcheck disable=SC1090
+    source "$NOTIFY_FILE"
+    g_url="${NOTIFY_WEBHOOK_URL:-}"; g_token="${NOTIFY_WEBHOOK_TOKEN:-}"; g_channel="${NOTIFY_CHANNEL_PATH:-}"
+    unset NOTIFY_WEBHOOK_URL NOTIFY_WEBHOOK_TOKEN NOTIFY_CHANNEL_PATH
 fi
 
 # ---------- repo sumber -----------------------------------------------------
