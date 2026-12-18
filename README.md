@@ -28,6 +28,7 @@ Tool backup berbasis [restic](https://restic.net) untuk **database MySQL/MariaDB
 | `setup.sh` | Setup interaktif backup: tulis `.config`, pasang cron |
 | `backup.sh` | Menjalankan backup (dipanggil cron) |
 | `send-notification.sh` | Kirim notifikasi hasil backup ke webhook |
+| `restore.sh`, `restore.ps1` | Restore interaktif dari repo ke file biasa (password diminta saat dijalankan) |
 | `pull/setup-pull.sh [nama]`, `pull/pull.sh [nama]` | Setup dan jalankan pull per repo (Linux) |
 | `pull/setup-pull.ps1`, `pull/pull.ps1` | Setup dan jalankan pull (Windows) |
 | `pull/server/` | Server webhook puller + halaman status (Rust) |
@@ -122,10 +123,10 @@ Lalu ikuti [bagian 4](#4-puller-otomatis-webhook): `./setup-pull.sh <nama>` (sum
 ### 7. Verifikasi restore
 
 ```bash
-set -a; . ./.config; set +a
-restic snapshots
-restic restore latest --target /tmp/pulih
+./restore.sh          # Linux; di Windows: .\restore.ps1
 ```
+
+Skrip menanyakan repo, password (tidak ditampilkan), snapshot, dan folder tujuan.
 
 Detail tiap bagian ada di bawah.
 
@@ -154,6 +155,10 @@ Jika repo berupa folder lokal dan **Grup pembaca repo** diisi (default `backup`)
 Log ada di `backup.log`.
 
 ### Restore
+
+Cara termudah: `./restore.sh` (Linux) atau `.\restore.ps1` (Windows). Skrip meminta password repo secara interaktif, lalu memulihkan snapshot yang dipilih ke folder biasa. Bisa juga memakai argumen: `./restore.sh <repo> <folder-tujuan>` / `.\restore.ps1 -Repo <repo> -Target <folder>`.
+
+Atau manual dengan restic:
 
 ```bash
 export RESTIC_REPOSITORY=...   # sama seperti di .config
