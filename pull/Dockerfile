@@ -35,15 +35,15 @@ RUN touch src/main.rs && cargo build --release --locked
 FROM alpine:3 AS runtime
 ARG WITH_RCLONE=0
 
-# bash: pull.sh | jq: daftar repos.json | openssh-client: backend SFTP | tini: PID 1 (sinyal & zombie)
-RUN apk add --no-cache restic bash jq openssh-client-default ca-certificates tini \
+# bash: pull.sh | curl: notifikasi | jq: daftar repos.json | openssh-client: backend SFTP | tini: PID 1 (sinyal & zombie)
+RUN apk add --no-cache restic bash curl jq openssh-client-default ca-certificates tini \
     && if [ "$WITH_RCLONE" = "1" ]; then apk add --no-cache rclone; fi \
     && adduser -D -u 10001 puller \
     && mkdir /data && chown puller:puller /data
 
 COPY --from=build /src/target/release/backup-tool-puller /usr/local/bin/backup-tool-puller
-COPY pull.sh setup-pull.sh /app/
-RUN chmod 755 /app/pull.sh /app/setup-pull.sh
+COPY pull.sh notify-pull.sh setup-pull.sh /app/
+RUN chmod 755 /app/pull.sh /app/notify-pull.sh /app/setup-pull.sh
 
 ENV PULLER_LISTEN=0.0.0.0:8787 \
     PULLER_PULL_DIR=/app \

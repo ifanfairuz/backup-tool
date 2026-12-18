@@ -29,7 +29,7 @@ Tool backup berbasis [restic](https://restic.net) untuk **database MySQL/MariaDB
 | `backup.sh` | Menjalankan backup (dipanggil cron) |
 | `send-notification.sh` | Kirim notifikasi hasil backup ke webhook |
 | `restore.sh`, `restore.ps1` | Restore interaktif dari repo ke file biasa (password diminta saat dijalankan) |
-| `pull/setup-pull.sh [nama]`, `pull/pull.sh [nama]` | Setup dan jalankan pull per repo (Linux) |
+| `pull/setup-pull.sh [nama]`, `pull/pull.sh [nama]` | Setup dan jalankan pull per repo (Linux); `pull/notify-pull.sh` mengirim ringkasan |
 | `pull/setup-pull.ps1`, `pull/pull.ps1` | Setup dan jalankan pull (Windows) |
 | `pull/server/` | Server webhook puller + halaman status (Rust) |
 | `pull/Dockerfile` | Image Docker puller |
@@ -235,6 +235,10 @@ Buka `http://<host-puller>:8787/` untuk melihat status tiap repo: backup terakhi
 
 - Dengan `--ui-token` (atau `PULLER_UI_TOKEN`): buka `/?token=<token>` sekali (token disimpan di cookie), atau kirim header `Authorization: Bearer <token>`.
 - Tanpa `--ui-token`: halaman hanya bisa dibuka dari localhost. Di Docker, atau di belakang reverse proxy, **wajib** isi `PULLER_UI_TOKEN`. Reverse proxy di mesin yang sama membuat semua klien terlihat sebagai localhost, jadi jangan andalkan aturan ini di sana.
+
+### Notifikasi puller
+
+`setup-pull` menanyakan webhook notifikasi per repo (URL, token Bearer, `channel_path`, default `server:puller`). Jika diaktifkan, `pull.sh` / `pull.ps1` mengirim **satu ringkasan per repo di akhir setiap run pull**: hasil copy, jumlah snapshot baru, hasil retention, durasi, dan 5 baris log terakhir jika gagal. Ringkasan dikirim juga saat tidak ada snapshot baru (severity `info`), supaya diam berarti puller bermasalah. Gagal mengirim tidak membuat pull gagal. Kosongkan URL untuk mematikan.
 
 ### Docker
 

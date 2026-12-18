@@ -158,6 +158,17 @@ $keepWeekly  = AskNumber 'keep-weekly' '4'
 $keepMonthly = AskNumber 'keep-monthly' '6'
 $keepYearly  = AskNumber 'keep-yearly' '1'
 
+# ---------- notifikasi ------------------------------------------------------
+
+Section 'Notifikasi webhook'
+Write-Host 'Satu ringkasan dikirim di akhir setiap pull repo ini (hasil copy, snapshot baru, retention).'
+$notifyUrl = ''; $notifyToken = ''; $notifyChannel = ''
+if (AskYn 'Aktifkan notifikasi?' 'n') {
+    $notifyUrl = AskRequired 'URL webhook'
+    $notifyToken = AskSecret 'Token Bearer (kosong jika tidak perlu)'
+    $notifyChannel = Ask 'channel_path' 'server:puller'
+}
+
 # ---------- tulis config ----------------------------------------------------
 
 $obj = [ordered]@{
@@ -172,6 +183,9 @@ $obj = [ordered]@{
     KeepWeekly      = $keepWeekly
     KeepMonthly     = $keepMonthly
     KeepYearly      = $keepYearly
+    NotifyUrl       = $notifyUrl
+    NotifyToken     = $notifyToken
+    NotifyChannel   = $notifyChannel
 }
 # Buat file kosong, batasi ACL ke user saat ini, baru isi (tanpa jendela terbuka)
 New-Item -ItemType File -Path $Config -Force | Out-Null

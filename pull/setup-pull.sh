@@ -168,6 +168,16 @@ ask_number "keep-weekly" 4;  cfg KEEP_WEEKLY "$REPLY"
 ask_number "keep-monthly" 6; cfg KEEP_MONTHLY "$REPLY"
 ask_number "keep-yearly" 1;  cfg KEEP_YEARLY "$REPLY"
 
+# ---------- notifikasi ------------------------------------------------------
+
+section "Notifikasi webhook"
+echo "Satu ringkasan dikirim di akhir setiap pull repo ini (hasil copy, snapshot baru, retention)."
+if ask_yn "Aktifkan notifikasi?" n; then
+    ask_required "URL webhook"; cfg NOTIFY_WEBHOOK_URL "$REPLY"
+    ask_secret "Token Bearer (kosong jika tidak perlu)"; cfg NOTIFY_WEBHOOK_TOKEN "$REPLY"
+    ask "channel_path" "server:puller"; cfg NOTIFY_CHANNEL_PATH "$REPLY"
+fi
+
 # ---------- tulis config ----------------------------------------------------
 
 ( umask 077; printf '# Dibuat oleh setup-pull.sh pada %s\n' "$(date '+%F %T')" > "$CONFIG"

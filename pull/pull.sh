@@ -47,11 +47,18 @@ export RESTIC_FROM_REPOSITORY="$SRC_REPOSITORY" RESTIC_FROM_PASSWORD="$SRC_PASSW
 [ -n "${AWS_DEFAULT_REGION:-}" ] && export AWS_DEFAULT_REGION
 
 failed=0
+copy_status=failed; retention_status=skipped; new_snaps=0
+run_ts="$(date +%Y%m%d%H%M%S)"
+copy_out="$(mktemp)"
+trap 'rm -f "$copy_out"' EXIT
 log "===== Mulai pull ====="
 log "Sumber: $SRC_REPOSITORY -> Lokal: $LOCAL_REPOSITORY"
 
-if restic copy; then
-    log "[INFO] Copy selesai"
+restic copy 2>&1 | tee "$copy_out"
+if [ "${PIPESTATUS[0]}" -eq 0 ]; then
+    copy_status=ok
+    new_snaps="$(grep -Ec '^snapshot [0-9a-f]+ saved' "$copy_out" || true)"
+    log "[INFO] Copy selesai ($new_snaps snapshot baru)"
 else
     log "[ERROR] restic copy gagal"
     failed=1
@@ -71,11 +78,22 @@ if [ "$failed" -eq 0 ] && [ "${#forget_args[@]}" -gt 0 ]; then
     if env -u RESTIC_FROM_REPOSITORY -u RESTIC_FROM_PASSWORD \
         restic forget --prune --group-by host,tags,paths "${forget_args[@]}"; then
         log "[INFO] Retention selesai"
+        retention_status=ok
     else
         log "[ERROR] Retention gagal"
+        retention_status=failed
         failed=1
     fi
 fi
 
 log "===== Selesai: $([ "$failed" -eq 0 ] && echo sukses || echo GAGAL) ====="
+
+# Satu notifikasi ringkasan per run (kosongkan NOTIFY_WEBHOOK_URL untuk mematikan)
+if [ -n "${NOTIFY_WEBHOOK_URL:-}" ]; then
+    NOTIFY_SCRIPT="${PULL_NOTIFY_SCRIPT:-$DIR/notify-pull.sh}"
+    NOTIFY_WEBHOOK_URL="$NOTIFY_WEBHOOK_URL" NOTIFY_WEBHOOK_TOKEN="${NOTIFY_WEBHOOK_TOKEN:-}" \
+        NOTIFY_CHANNEL_PATH="${NOTIFY_CHANNEL_PATH:-server:puller}" \
+        bash "$NOTIFY_SCRIPT" "${NAME:-default}" "$copy_status" "$retention_status" "$new_snaps" \
+        "$SECONDS" "$run_ts" "$LOG_FILE"
+fi
 exit "$failed"
