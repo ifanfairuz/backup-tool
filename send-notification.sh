@@ -6,6 +6,10 @@
 # Pemakaian:
 #   send-notification.sh <status> <stage> <name> <source> <snapshot_id> <size_bytes> <durasi_detik> <run_ts> [log_file] [failures]
 #
+#   send-notification.sh summary <results_file> <run_ts> <log_file> <puller_status>
+#     Ringkasan satu run: results_file = TSV (status stage name source snapshot size durasi),
+#     puller_status = ok | failed | off.
+#
 #   name "run" = event ringkasan satu run backup (dikirim ke puller); failures = jumlah target gagal.
 #
 #   status       success | failed
@@ -26,19 +30,12 @@
 
 [ -n "$NOTIFY_WEBHOOK_URL" ] || exit 0
 
-status="$1"; stage="$2"; name="$3"; source_host="$4"; snapshot_id="$5"
-size_bytes="$6"; duration="$7"; run_ts="$8"; log_file="$9"; failures="${10:-0}"
-
 NOTIFY_CHANNEL_PATH="${NOTIFY_CHANNEL_PATH:-server:backup}"
 
 if ! command -v curl &> /dev/null; then
     echo "[WARN] Notifikasi dilewati: 'curl' tidak ditemukan."
     exit 0
 fi
-
-[[ "$size_bytes" =~ ^[0-9]+$ ]] || size_bytes=0
-[[ "$duration" =~ ^[0-9]+$ ]] || duration=0
-[[ "$failures" =~ ^[0-9]+$ ]] || failures=0
 
 # Potong ke maksimal N karakter, lalu escape untuk string JSON
 json_str() {
@@ -57,6 +54,69 @@ human_size() {
 }
 
 backup_host="$(hostname 2>/dev/null || echo unknown)"
+
+# Token lewat config curl (process substitution) agar tidak tampil di daftar proses
+curl_cfg() {
+    printf 'header = "Content-Type: application/json"\n'
+    if [ -n "$NOTIFY_WEBHOOK_TOKEN" ]; then
+        local t="${NOTIFY_WEBHOOK_TOKEN//\\/\\\\}"
+        t="${t//\"/\\\"}"
+        printf 'header = "Authorization: Bearer %s"\n' "$t"
+    fi
+}
+
+post_json() { # body label
+    local err
+    if err=$(printf '%s' "$1" | curl -fsS --max-time 10 -X POST -o /dev/null \
+            -K <(curl_cfg) --data-binary @- "$NOTIFY_WEBHOOK_URL" 2>&1); then
+        echo "[INFO] Notifikasi terkirim untuk target: $2"
+    else
+        echo "[WARN] Gagal mengirim notifikasi untuk target '$2': $err"
+    fi
+}
+
+if [ "${1:-}" = summary ]; then
+    results_file="${2:-}"; run_ts="${3:-}"; log_file="${4:-}"; puller="${5:-off}"
+    [ -f "$results_file" ] || results_file=/dev/null
+    read -r total succeeded failed size_total dur_total < <(awk -F'\t' '
+        NF { t++; if ($1 == "success") { s++; z += $6 } else f++; d += $7 }
+        END { print t + 0, s + 0, f + 0, z + 0, d + 0 }' "$results_file")
+    failed_names="$(awk -F'\t' 'NF && $1 != "success" { printf "%s%s", (n++ ? "," : ""), $3 }' "$results_file")"
+
+    if [ "$failed" -eq 0 ]; then
+        severity="info"; title="Backup $backup_host selesai: $succeeded/$total target berhasil"
+    else
+        severity="critical"; title="Backup $backup_host: $failed dari $total target gagal"
+    fi
+    message="Host backup: $backup_host"$'\n'"Target: $total (berhasil $succeeded, gagal $failed)"
+    message+=$'\n'"Data baru di repo: $(human_size "$size_total")"
+    message+=$'\n'"Durasi (jumlah target): ${dur_total}s"
+    message+=$'\n'"Puller dipicu: $puller"
+    if [ "$failed" -gt 0 ]; then
+        message+=$'\n\n'"Target gagal:"
+        message+=$'\n'"$(awk -F'\t' 'NF && $1 != "success" { printf "- %s (tahap: %s)\n", $3, $2 }' "$results_file")"
+        if [ -n "$log_file" ] && [ -f "$log_file" ]; then
+            message+=$'\n\n'"Log terakhir:"$'\n'"$(tail -n 5 "$log_file" 2>/dev/null)"
+        fi
+    fi
+
+    body=$(printf '{"idempotency_key":"%s","channel_path":"%s","severity":"%s","occurred_at":"%s","title":"%s","message":"%s","metadata":{"backup_host":"%s","total":%s,"succeeded":%s,"failed":%s,"size_bytes":%s,"duration_seconds":%s,"puller":"%s","failed_targets":"%s"}}' \
+        "$(json_str "backup-${backup_host}-summary-${run_ts}" 200)" \
+        "$(json_str "$NOTIFY_CHANNEL_PATH" 200)" \
+        "$severity" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        "$(json_str "$title" 200)" "$(json_str "$message" 4000)" \
+        "$(json_str "$backup_host" 500)" \
+        "$total" "$succeeded" "$failed" "$size_total" "$dur_total" \
+        "$(json_str "$puller" 20)" "$(json_str "$failed_names" 1000)")
+    post_json "$body" summary
+    exit 0
+fi
+
+status="$1"; stage="$2"; name="$3"; source_host="$4"; snapshot_id="$5"
+size_bytes="$6"; duration="$7"; run_ts="$8"; log_file="$9"; failures="${10:-0}"
+[[ "$size_bytes" =~ ^[0-9]+$ ]] || size_bytes=0
+[[ "$duration" =~ ^[0-9]+$ ]] || duration=0
+[[ "$failures" =~ ^[0-9]+$ ]] || failures=0
 
 if [ "$status" = "success" ]; then
     severity="info"
@@ -95,21 +155,6 @@ body=$(printf '{"idempotency_key":"%s","channel_path":"%s","severity":"%s","occu
     "$duration" \
     "$failures")
 
-# Token lewat config curl (process substitution) agar tidak tampil di daftar proses
-curl_cfg() {
-    printf 'header = "Content-Type: application/json"\n'
-    if [ -n "$NOTIFY_WEBHOOK_TOKEN" ]; then
-        local t="${NOTIFY_WEBHOOK_TOKEN//\\/\\\\}"
-        t="${t//\"/\\\"}"
-        printf 'header = "Authorization: Bearer %s"\n' "$t"
-    fi
-}
-
-if err=$(printf '%s' "$body" | curl -fsS --max-time 10 -X POST -o /dev/null \
-        -K <(curl_cfg) --data-binary @- "$NOTIFY_WEBHOOK_URL" 2>&1); then
-    echo "[INFO] Notifikasi terkirim untuk target: $name"
-else
-    echo "[WARN] Gagal mengirim notifikasi untuk target '$name': $err"
-fi
+post_json "$body" "$name"
 
 exit 0
