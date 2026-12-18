@@ -86,16 +86,37 @@ finish() {
     fi
 }
 
-backup_database() { # engine host port user pass dbname
-    local engine="$1" host="$2" port="$3" user="$4" pass="$5" db="$6"
+backup_database() { # engine host port user pass dbname exclude(comma separated)
+    local engine="$1" host="$2" port="$3" user="$4" pass="$5" db="$6" exclude="${7:-}"
     local name="$engine:$db" start=$SECONDS
     log "[INFO] Backup database $name @ $host"
 
+    # Exclude tabel: MySQL "tabel" (semua database) atau "db.tabel" (hanya db itu);
+    # PostgreSQL: pola pg_dump ("tabel", "skema.tabel", boleh wildcard), berlaku di semua database.
+    local -a excl=()
+    local ent
+    local -a ents
+    IFS=',' read -ra ents <<< "$exclude"
+    for ent in "${ents[@]}"; do
+        ent="${ent#"${ent%%[![:space:]]*}"}"; ent="${ent%"${ent##*[![:space:]]}"}"
+        [ -n "$ent" ] || continue
+        if [ "$engine" = "mysql" ]; then
+            if [[ "$ent" == *.* ]]; then
+                [ "${ent%%.*}" = "$db" ] && excl+=("--ignore-table=$ent")
+            else
+                excl+=("--ignore-table=$db.$ent")
+            fi
+        else
+            excl+=(-T "$ent")
+        fi
+    done
+    [ "${#excl[@]}" -gt 0 ] && log "[INFO] $name: exclude tabel: ${excl[*]}"
+
     local -a dump_cmd
     if [ "$engine" = "mysql" ]; then
-        dump_cmd=(mysqldump -h "$host" -P "$port" -u "$user" --single-transaction --quick --max-allowed-packet=1G --routines --triggers --events "$db")
+        dump_cmd=(mysqldump -h "$host" -P "$port" -u "$user" --single-transaction --quick --max-allowed-packet=1G --routines --triggers --events "${excl[@]}" "$db")
     else
-        dump_cmd=(pg_dump -h "$host" -p "$port" -U "$user" --no-password "$db")
+        dump_cmd=(pg_dump -h "$host" -p "$port" -U "$user" --no-password "${excl[@]}" "$db")
     fi
 
     : > "$tmp_out"
@@ -146,7 +167,7 @@ for ((i = 1; i <= T_COUNT; i++)); do
     case "$type" in
         mysql | postgres)
             host_v="T${i}_HOST"; port_v="T${i}_PORT"; user_v="T${i}_USER"
-            pass_v="T${i}_PASS"; dbs_v="T${i}_DBS"
+            pass_v="T${i}_PASS"; dbs_v="T${i}_DBS"; excl_v="T${i}_EXCLUDE"
             host="${!host_v}"; port="${!port_v}"; user="${!user_v}"
             pass="${!pass_v}"; dbs="${!dbs_v}"
             if [ "$dbs" = "*" ]; then
@@ -158,7 +179,7 @@ for ((i = 1; i <= T_COUNT; i++)); do
                 fi
             fi
             for db in $dbs; do
-                backup_database "$type" "$host" "$port" "$user" "$pass" "$db"
+                backup_database "$type" "$host" "$port" "$user" "$pass" "$db" "${!excl_v:-}"
             done
             ;;
         files)

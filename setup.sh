@@ -286,13 +286,19 @@ section "Target backup"
 count=0
 need_mysql=0; need_pg=0
 
-add_db_target() { # engine defaultport defaultuser [host port user pass dbs]
+add_db_target() { # engine defaultport defaultuser [host port user pass dbs exclude]
     local engine="$1" dport="$2" duser="$3"
     ask_required "Host" "${4:-127.0.0.1}"; local host="$REPLY"
     ask_required "Port" "${5:-$dport}"; local port="$REPLY"
     ask_required "User" "${6:-$duser}"; local user="$REPLY"
     ask_secret "Password (kosong jika tidak ada)" "${7:-}"; local pass="$REPLY"
     ask "Database (pisahkan spasi, atau * untuk semua)" "${8:-*}"; local dbs="$REPLY"
+    if [ "$engine" = "mysql" ]; then
+        ask_optional "Tabel yang dikecualikan (pisahkan koma, mis. logs,db1.audit; opsional)" "${9:-}"
+    else
+        ask_optional "Tabel yang dikecualikan (pisahkan koma, pola pg_dump mis. logs,public.audit_*; opsional)" "${9:-}"
+    fi
+    local excl="$REPLY"
     count=$((count + 1))
     cfg "T${count}_TYPE" "$engine"
     cfg "T${count}_HOST" "$host"
@@ -300,6 +306,7 @@ add_db_target() { # engine defaultport defaultuser [host port user pass dbs]
     cfg "T${count}_USER" "$user"
     cfg "T${count}_PASS" "$pass"
     cfg "T${count}_DBS" "$dbs"
+    cfg "T${count}_EXCLUDE" "$excl"
 }
 
 add_files_target() { # [path exclude]
@@ -339,8 +346,8 @@ for ((i = 1; i <= ${T_COUNT:-0}; i++)); do
     esac
     if [ "$REPLY" = 2 ]; then
         case "$type" in
-            mysql) add_db_target mysql 3306 root "${!h:-}" "${!p:-}" "${!u:-}" "${!s:-}" "${!d:-}"; continue ;;
-            postgres) add_db_target postgres 5432 postgres "${!h:-}" "${!p:-}" "${!u:-}" "${!s:-}" "${!d:-}"; continue ;;
+            mysql) add_db_target mysql 3306 root "${!h:-}" "${!p:-}" "${!u:-}" "${!s:-}" "${!d:-}" "${!x:-}"; continue ;;
+            postgres) add_db_target postgres 5432 postgres "${!h:-}" "${!p:-}" "${!u:-}" "${!s:-}" "${!d:-}" "${!x:-}"; continue ;;
             files) add_files_target "${!f:-}" "${!x:-}"; continue ;;
         esac
     fi

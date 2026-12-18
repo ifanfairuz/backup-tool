@@ -162,7 +162,14 @@ test_retention_hint() {
     has 'Isi - untuk melewati satu kategori' "$T/out"
 }
 
-for t in test_enter_keeps_all test_unknown_backend_kept test_env_not_leaked test_eof_aborts test_edit test_fresh \
+test_exclude_table_kept() {
+    seed
+    put T1_EXCLUDE 'logs,db1.audit'
+    yes '' | run
+    has 'T1_EXCLUDE=logs\,db1.audit' "$T/.config"
+}
+
+for t in test_exclude_table_kept test_enter_keeps_all test_unknown_backend_kept test_env_not_leaked test_eof_aborts test_edit test_fresh \
     test_at_schedule_kept test_backup_failure_keeps_config test_retention_hint; do
     ok=1
     "$t"

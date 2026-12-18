@@ -150,6 +150,13 @@ Jalankan `./setup.sh` lagi untuk mengubah setting: Enter mempertahankan nilai la
 - **Webhook notifikasi** (opsional) dan **webhook puller** (opsional).
 - **Jadwal cron**, lalu entri cron dipasang otomatis.
 
+**Exclude tabel.** Tiap target database punya isian "Tabel yang dikecualikan" (pisahkan koma, opsional; disimpan di `Tn_EXCLUDE` di `.config`). Tabel itu dilewati sepenuhnya (struktur dan data tidak masuk dump), cocok untuk tabel log besar:
+
+- **MySQL/MariaDB:** `logs` berlaku di semua database target; `db1.audit` hanya di database `db1`. Dikirim ke `mysqldump --ignore-table=db.tabel`.
+- **PostgreSQL:** pola `pg_dump -T`, mis. `logs`, `public.audit_*` (wildcard didukung); berlaku di semua database target.
+
+Contoh di `.config`: `T1_EXCLUDE='m_command_result,gcnotif.audit'`. Tabel yang dikecualikan dicatat di log tiap backup.
+
 Jika repo berupa folder lokal dan **Grup pembaca repo** diisi (default `backup`), tiap selesai backup repo di-`chgrp` ke grup itu dan diberi permission baca-tulis grup (`g+rwX`, folder juga setgid agar file baru mewarisi grup), supaya puller bisa membaca dan menulis lewat SFTP. User yang menjalankan backup harus anggota grup tersebut.
 
 Log ada di `backup.log`.
