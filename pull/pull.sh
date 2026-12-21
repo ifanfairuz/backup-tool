@@ -58,6 +58,9 @@ trap 'rm -f "$copy_out"' EXIT
 log "===== Mulai pull ====="
 log "Sumber: $SRC_REPOSITORY -> Lokal: $LOCAL_REPOSITORY"
 
+# Buang lock basi di repo lokal (run sebelumnya terbunuh); flock di atas menjamin tidak ada pull lain.
+restic unlock >/dev/null 2>&1 || log "[WARN] restic unlock gagal (dilanjutkan)"
+
 restic copy 2>&1 | tee "$copy_out"
 if [ "${PIPESTATUS[0]}" -eq 0 ]; then
     copy_status=ok

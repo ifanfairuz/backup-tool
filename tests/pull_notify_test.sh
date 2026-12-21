@@ -11,7 +11,9 @@ new_env() {
     cp "$ROOT/pull/pull.sh" "$ROOT/pull/notify-pull.sh" "$T/"
     cat > "$T/bin/restic" <<'R'
 #!/bin/sh
+echo "$*" >> "$T_DIR/calls"
 case "$1" in
+  unlock) [ "${UNLOCK_FAIL:-0}" = 1 ] && exit 1; exit 0 ;;
   copy) [ "${COPY_FAIL:-0}" = 1 ] && { echo "boom" >&2; exit 1; }
         for i in $(seq 1 "${NEW_SNAPS:-2}"); do echo "snapshot abc$i saved"; done
         echo "skipping snapshot old1, was already copied"; exit 0 ;;
@@ -78,6 +80,15 @@ global_config_used() {
     run; valid_json
     [ "$(nbodies)" = 1 ] || fail "bodies != 1"; has '"channel_path":"g:chan"'
 }
+unlock_before_copy() {
+    run
+    [ "$(head -n1 "$T/calls")" = unlock ] || fail "unlock harus panggilan pertama"
+}
+unlock_failure_continues() {
+    run UNLOCK_FAIL=1
+    grep -q '^copy' "$T/calls" || fail "copy harus tetap jalan"
+    [ "$(cat "$T/rc")" = 0 ] || fail "exit code harus 0"
+}
 
-for f in global_config_used success_one_summary no_new_snapshots_still_sent copy_failure retention_failure notify_off notify_failure_keeps_exit; do t "$f"; done
+for f in unlock_before_copy unlock_failure_continues global_config_used success_one_summary no_new_snapshots_still_sent copy_failure retention_failure notify_off notify_failure_keeps_exit; do t "$f"; done
 [ "$fails" -eq 0 ] && echo "Semua lulus" || { echo "$fails gagal"; exit 1; }

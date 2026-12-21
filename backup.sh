@@ -202,8 +202,14 @@ forget_args=()
 [ -n "${KEEP_YEARLY:-}" ]  && forget_args+=(--keep-yearly "$KEEP_YEARLY")
 
 if [ "${#forget_args[@]}" -gt 0 ]; then
+    # Buang lock basi (mis. puller terbunuh saat restic copy) agar prune tidak terblokir.
+    # Tanpa --remove-all: hanya lock yang tidak diperbarui >30 menit / prosesnya mati.
+    restic unlock || log "[WARN] restic unlock gagal (dilanjutkan)"
+    # Jika pull masih membaca repo, tunggu lock (butuh restic >= 0.16; versi lama dilewati)
+    lock_args=()
+    restic forget --help 2>&1 | grep -q -- '--retry-lock' && lock_args=(--retry-lock 10m)
     log "[INFO] Menjalankan retention (forget --prune)"
-    if restic forget --prune --group-by host,tags,paths "${forget_args[@]}"; then
+    if restic forget --prune "${lock_args[@]}" --group-by host,tags,paths "${forget_args[@]}"; then
         log "[INFO] Retention selesai"
     else
         log "[ERROR] Retention gagal"

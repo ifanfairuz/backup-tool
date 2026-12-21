@@ -11,7 +11,9 @@ new_env() {
     cp "$ROOT/backup.sh" "$ROOT/send-notification.sh" "$T/"
     cat > "$T/bin/restic" <<'R'
 #!/bin/sh
+echo "$*" >> "$T_DIR/calls"
 case "$1" in
+  unlock) [ "${UNLOCK_FAIL:-0}" = 1 ] && exit 1; exit 0 ;;
   backup)
     # gagal jika path target ada di RESTIC_FAIL_PATH
     for a in "$@"; do [ "$a" = "${RESTIC_FAIL_PATH:-//none}" ] && exit 1; done
@@ -71,6 +73,20 @@ puller_off_status() {
     run
     has '"puller":"off"'
 }
+unlock_before_forget() {
+    echo 'KEEP_DAILY=7' >> "$T/.config"
+    run
+    local u f
+    u="$(grep -n '^unlock' "$T/calls" | head -1 | cut -d: -f1)"
+    f="$(grep -n '^forget' "$T/calls" | head -1 | cut -d: -f1)"
+    [ -n "$u" ] && [ -n "$f" ] && [ "$u" -lt "$f" ] || fail "unlock harus sebelum forget"
+    ! grep -q -- '--remove-all' "$T/calls" || fail "tidak boleh --remove-all"
+}
+unlock_failure_continues() {
+    echo 'KEEP_DAILY=7' >> "$T/.config"
+    run UNLOCK_FAIL=1
+    grep -q '^forget' "$T/calls" || fail "forget harus tetap jalan"
+}
 
-for f in one_summary_per_run puller_before_summary failure_in_summary puller_failed_status puller_off_status; do t "$f"; done
+for f in unlock_before_forget unlock_failure_continues one_summary_per_run puller_before_summary failure_in_summary puller_failed_status puller_off_status; do t "$f"; done
 [ "$fails" -eq 0 ] && echo "Semua lulus" || { echo "$fails gagal"; exit 1; }
