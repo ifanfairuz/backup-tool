@@ -49,7 +49,7 @@ export RESTIC_REPOSITORY="$repo" RESTIC_PASSWORD="$pw"
 unset pw
 
 echo "[INFO] Memeriksa repo..."
-if ! restic snapshots --compact; then
+if ! restic snapshots; then
     echo "[ERROR] Gagal membuka repo (password/repo salah?)." >&2
     exit 1
 fi

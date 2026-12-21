@@ -48,7 +48,7 @@ Remove-Variable pw
 $ErrorActionPreference = 'Continue'
 
 Write-Host '[INFO] Memeriksa repo...'
-& restic snapshots --compact
+& restic snapshots
 if ($LASTEXITCODE -ne 0) { Fail 'Gagal membuka repo (password/repo salah?).' 1 }
 
 $snap = Read-Host 'ID snapshot [latest]'
